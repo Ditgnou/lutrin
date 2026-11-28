@@ -34,6 +34,7 @@
         <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
       </button>
       <div id="docTitle"></div>
+      <span id="tempBadge">Temporaire</span>
       <div id="pageInfo"></div>
       <button id="btnUndo" class="icon" aria-label="Annuler le dernier trait" disabled>
         <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
@@ -70,6 +71,7 @@
       <button data-mode="cover">2 pages : 1, puis 2-3, 4-5…</button>
     </div>
     <div id="annotPanel" hidden>
+      <label class="check temp-switch"><input type="checkbox" id="annotTemp"> Annotations temporaires (non enregistrées)</label>
       <div class="tools">
         <button data-tool="pen">Stylo</button>
         <button data-tool="hl">Surligneur</button>
@@ -89,6 +91,14 @@
       <svg viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>
     </button>
   </section>
+
+  <div id="dialog" hidden>
+    <div class="box">
+      <h3 id="dialogTitle"></h3>
+      <p id="dialogText"></p>
+      <div id="dialogButtons"></div>
+    </div>
+  </div>
 
   <input type="file" id="fileInput" accept="application/pdf,.pdf" hidden>
   <div id="updateBanner" hidden>Nouvelle version disponible — touchez ici pour mettre à jour</div>

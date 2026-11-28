@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '11';
+const APP_VERSION = '12';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -21,7 +21,8 @@ const els = {
   btnUndo: $('btnUndo'), btnRedo: $('btnRedo'), btnUndoFloat: $('btnUndoFloat'), btnPen: $('btnPen'), penDot: $('penDot'),
   annotPanel: $('annotPanel'), annotColors: $('annotColors'), annotWidth: $('annotWidth'), annotWidthLabel: $('annotWidthLabel'),
   annotOpacity: $('annotOpacity'), opacityRow: $('opacityRow'), annotPreview: $('annotPreview'),
-  annotFh: $('annotFh'), fhRow: $('fhRow'),
+  annotFh: $('annotFh'), fhRow: $('fhRow'), annotTemp: $('annotTemp'),
+  dialog: $('dialog'), dialogTitle: $('dialogTitle'), dialogText: $('dialogText'), dialogButtons: $('dialogButtons'),
   updateBanner: $('updateBanner'), version: $('version'),
 };
 els.version.textContent = 'version ' + APP_VERSION;
@@ -167,6 +168,7 @@ for (let i = -1; i <= 1; i++) {
 }
 
 async function openDocument(meta, buf) {
+  if (state.pdf && hasTemp()) await resolveTemp(false);   // autre partition ouverte pendant le mode temporaire
   const token = ++state.docToken;
   if (state.pdf) { state.pdf.destroy(); state.pdf = null; }
   state.cache.clear();
@@ -230,7 +232,16 @@ function showReader(on) {
 }
 
 els.btnBack.onclick = () => history.back();
-window.addEventListener('popstate', () => { if (!els.reader.hidden) showReader(false); });
+window.addEventListener('popstate', async () => {
+  if (els.reader.hidden) return;
+  if (hasTemp()) {
+    history.pushState({ reader: true }, '');     // on reste sur la partition le temps de répondre
+    const r = await resolveTemp(true);
+    if (r !== 'cancel') history.back();
+    return;
+  }
+  showReader(false);
+});
 
 /* ---------- Rendu des pages ---------- */
 function measure() {
@@ -1015,8 +1026,11 @@ const annot = {
     eraser: { width: 10 },
   },
   docId: null,
-  strokes: {},       // page -> [traits]
-  undo: [], redo: [],
+  strokes: {},       // page -> [traits] enregistrés
+  tmp: {},           // page -> [traits] temporaires (jamais enregistrés)
+  temp: false,       // mode temporaire actif
+  hist: { undo: [], redo: [] },      // historique des annotations enregistrées
+  tmpHist: { undo: [], redo: [] },   // historique des annotations temporaires
   saveTimer: 0,
 };
 try {
@@ -1032,7 +1046,8 @@ function saveToolSettings() {
 async function annotLoad(docId) {
   annotFlush();
   annot.docId = docId;
-  annot.undo = []; annot.redo = [];
+  annot.hist = { undo: [], redo: [] };
+  annot.tmp = {}; annot.tmpHist = { undo: [], redo: [] };
   let rec = null;
   try { rec = await db.get('annots', docId); } catch (e) { console.warn(e); }
   annot.strokes = (rec && rec.pages) || {};
@@ -1066,8 +1081,15 @@ function pathD(p) {
 // Effet manuscrit : contour à épaisseur variable selon la pression (bibliothèque perfect-freehand)
 function freehandOutline(s, last = true) {
   const pts = [];
-  for (let i = 0; i < s.p.length; i += 2) pts.push([s.p[i], s.p[i + 1], s.q[i / 2] ?? 0.5]);
-  return getStroke(pts, { size: s.w, thinning: 0.6, smoothing: 0.5, streamline: 0.3, simulatePressure: !!s.sp, last });
+  // La pression transmise par les stylets est souvent dans une plage étroite : on l'amplifie
+  const boost = (q) => Math.min(1, Math.max(0.05, (q - 0.12) / 0.6));
+  for (let i = 0; i < s.p.length; i += 2) pts.push([s.p[i], s.p[i + 1], s.sp ? 0.5 : boost(s.q[i / 2] ?? 0.5)]);
+  return getStroke(pts, {
+    size: s.w * 1.15, thinning: 0.82, smoothing: 0.55, streamline: 0.3,
+    simulatePressure: !!s.sp, last,
+    start: { taper: s.w * 6, cap: true },      // trait qui s'affine en début et en fin, comme à la plume
+    end: { taper: s.w * 9, cap: true },
+  });
 }
 function outlineD(pts) {
   if (!pts.length) return '';
@@ -1095,8 +1117,12 @@ function strokeEl(s, last = true) {
   if (s.t === 'hl') el.setAttribute('class', 'hl');
   return el;
 }
+function storeOf(temp) { return temp ? annot.tmp : annot.strokes; }
+function histOf(temp) { return temp ? annot.tmpHist : annot.hist; }
+function hasTemp() { return Object.values(annot.tmp).some((l) => l.length); }
+
 function drawPageGroup(g, n) {
-  g.replaceChildren(...(annot.strokes[n] || []).map(strokeEl));
+  g.replaceChildren(...(annot.strokes[n] || []).map((s) => strokeEl(s)), ...(annot.tmp[n] || []).map((s) => strokeEl(s)));
 }
 // Calque d'annotations posé sur l'image d'une vue (1 ou 2 pages)
 function makeLayer(c) {
@@ -1154,7 +1180,7 @@ function penDown(e) {
   const hit = hitTest(e.clientX, e.clientY);
   if (!hit) return;
   const tool = (e.buttons & 32) || e.button === 5 ? 'eraser' : annot.tool;   // bouton gomme du stylet
-  drawing = { id: e.pointerId, tool, n: hit.n, last: hit, changes: new Map() };
+  drawing = { id: e.pointerId, tool, n: hit.n, last: hit, changes: new Map(), temp: annot.temp };
   if (tool === 'eraser') { eraseSegment(hit, hit); return; }
   const st = annot.settings[tool];
   drawing.stroke = { t: tool, c: st.color, w: st.width, o: st.opacity, p: [hit.x, hit.y] };
@@ -1192,7 +1218,8 @@ function penUp(e) {
   penUpAt = performance.now();
   if (e.type === 'pointercancel' && d.tool !== 'eraser') { if (d.el) d.el.remove(); return; }
   if (d.tool === 'eraser') {
-    if (d.changes.size) pushUndo([...d.changes].map(([n, before]) => ({ n, before, after: annot.strokes[n] || [] })));
+    const st = storeOf(d.temp);
+    if (d.changes.size) pushUndo({ temp: d.temp, changes: [...d.changes].map(([n, before]) => ({ n, before, after: st[n] || [] })) });
     return;
   }
   const s = d.stroke;
@@ -1203,10 +1230,11 @@ function penUp(e) {
     if (s.q.every((v) => v === s.q[0])) s.sp = 1;         // pas de pression transmise : simulée
   }
   if (s.p.length === 2) { s.p.push(s.p[0], s.p[1]); if (s.q) s.q.push(s.q[0]); }   // simple point
-  const before = annot.strokes[d.n] || [];
-  annot.strokes[d.n] = [...before, s];
+  const st = storeOf(d.temp);
+  const before = st[d.n] || [];
+  st[d.n] = [...before, s];
   refreshPage(d.n);
-  pushUndo([{ n: d.n, before, after: annot.strokes[d.n] }]);
+  pushUndo({ temp: d.temp, changes: [{ n: d.n, before, after: st[d.n] }] });
 }
 
 // Ajoute des points pour que deux points consécutifs soient à moins de « step » (utile pour gommer précisément)
@@ -1234,7 +1262,7 @@ function distToSegment(px, py, ax, ay, bx, by) {
 
 // Gomme partielle : retire les points touchés et coupe les traits en morceaux
 function eraseSegment(a, b) {
-  const n = b.n, list = annot.strokes[n];
+  const n = b.n, st = storeOf(drawing.temp), list = st[n];   // en mode temporaire, la gomme ne touche que les traits temporaires
   if (!list || !list.length) return;
   const r = annot.settings.eraser.width / 2;
   let changed = false;
@@ -1258,36 +1286,40 @@ function eraseSegment(a, b) {
   }
   if (!changed) return;
   if (!drawing.changes.has(n)) drawing.changes.set(n, list);
-  annot.strokes[n] = out;
+  st[n] = out;
   refreshPage(n);
 }
 
-/* ---------- Annuler / rétablir ---------- */
-function pushUndo(changes) {
-  annot.undo.push(changes);
-  if (annot.undo.length > 300) annot.undo.shift();
-  annot.redo = [];
-  annot.dirty = true; annotSaveSoon();
+/* ---------- Annuler / rétablir ----------
+   Une entrée : { temp, changes: [{ n: page, before: [traits], after: [traits] }] }
+   En mode temporaire, annuler ne concerne que les traits temporaires. */
+function pushUndo(entry) {
+  const h = histOf(entry.temp);
+  h.undo.push(entry);
+  if (h.undo.length > 300) h.undo.shift();
+  h.redo = [];
+  if (!entry.temp) { annot.dirty = true; annotSaveSoon(); }
   updateUndoButtons();
 }
-function applyChanges(changes, which) {
-  for (const ch of changes) { annot.strokes[ch.n] = ch[which]; refreshPage(ch.n); }
-  annot.dirty = true; annotSaveSoon();
+function applyChanges(entry, which) {
+  const st = storeOf(entry.temp);
+  for (const ch of entry.changes) { st[ch.n] = ch[which]; refreshPage(ch.n); }
+  if (!entry.temp) { annot.dirty = true; annotSaveSoon(); }
   updateUndoButtons();
 }
 function undo() {
-  const ch = annot.undo.pop();
-  if (!ch) return;
-  annot.redo.push(ch);
-  applyChanges(ch, 'before');
-  showChangedPage(ch);
+  const h = histOf(annot.temp), entry = h.undo.pop();
+  if (!entry) return;
+  h.redo.push(entry);
+  applyChanges(entry, 'before');
+  showChangedPage(entry.changes);
 }
 function redo() {
-  const ch = annot.redo.pop();
-  if (!ch) return;
-  annot.undo.push(ch);
-  applyChanges(ch, 'after');
-  showChangedPage(ch);
+  const h = histOf(annot.temp), entry = h.redo.pop();
+  if (!entry) return;
+  h.undo.push(entry);
+  applyChanges(entry, 'after');
+  showChangedPage(entry.changes);
 }
 // Si le trait annulé est sur une autre page, on y retourne
 function showChangedPage(changes) {
@@ -1295,10 +1327,64 @@ function showChangedPage(changes) {
   if (state.units[state.u] && !state.units[state.u].includes(n)) goToPage(n);
 }
 function updateUndoButtons() {
-  els.btnUndo.disabled = !annot.undo.length;
-  els.btnRedo.disabled = !annot.redo.length;
-  els.btnUndoFloat.classList.toggle('show', annot.undo.length > 0);
+  const h = histOf(annot.temp);
+  els.btnUndo.disabled = !h.undo.length;
+  els.btnRedo.disabled = !h.redo.length;
+  els.btnUndoFloat.classList.toggle('show', h.undo.length > 0);
 }
+
+/* ---------- Mode temporaire ---------- */
+function setTempMode(on) {
+  annot.temp = on;
+  document.body.classList.toggle('temp-mode', on);
+  els.annotTemp.checked = on;
+  updateUndoButtons();
+}
+// Demande quoi faire des annotations temporaires. Renvoie 'keep', 'erase' ou 'cancel'.
+async function resolveTemp(allowCancel = true) {
+  if (!hasTemp()) return 'erase';
+  const buttons = [{ label: 'Effacer', value: 'erase' }, { label: 'Garder', value: 'keep', primary: true }];
+  if (allowCancel) buttons.unshift({ label: 'Annuler', value: 'cancel', subtle: true });
+  const r = await ask('Annotations temporaires',
+    'Voulez-vous garder les annotations faites en mode temporaire (elles seront enregistrées), ou les effacer ?', buttons);
+  if (r === 'cancel') return r;
+  if (r === 'keep') {          // elles rejoignent les annotations enregistrées (annulable)
+    const changes = Object.entries(annot.tmp).filter(([, l]) => l.length).map(([n, l]) => {
+      const before = annot.strokes[n] || [];
+      return { n: +n, before, after: [...before, ...l] };
+    });
+    for (const ch of changes) annot.strokes[ch.n] = ch.after;
+    pushUndo({ temp: false, changes });
+  }
+  annot.tmp = {};
+  annot.tmpHist = { undo: [], redo: [] };
+  document.querySelectorAll('svg.annot g[data-page]').forEach((g) => drawPageGroup(g, +g.dataset.page));
+  updateUndoButtons();
+  return r;
+}
+els.annotTemp.addEventListener('change', async () => {
+  if (els.annotTemp.checked) { setTempMode(true); toast('Mode temporaire : rien ne sera enregistré', 2000); return; }
+  els.annotTemp.checked = true;                 // reste coché tant que l'utilisateur n'a pas répondu
+  const r = await resolveTemp(true);
+  if (r !== 'cancel') setTempMode(false);
+});
+
+/* ---------- Boîte de dialogue ---------- */
+function ask(title, text, buttons) {
+  return new Promise((resolve) => {
+    els.dialogTitle.textContent = title;
+    els.dialogText.textContent = text;
+    els.dialogButtons.replaceChildren(...buttons.map((b) => {
+      const el = document.createElement('button');
+      el.textContent = b.label;
+      el.className = b.primary ? 'primary-btn' : b.subtle ? 'subtle-btn' : '';
+      el.onclick = () => { els.dialog.hidden = true; resolve(b.value); };
+      return el;
+    }));
+    els.dialog.hidden = false;
+  });
+}
+
 els.btnUndo.onclick = undo;
 els.btnRedo.onclick = redo;
 els.btnUndoFloat.onclick = undo;
