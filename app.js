@@ -2,8 +2,9 @@
 // Lecture page par page, plein écran, zoom, curseur, 2 pages, annotations au stylet.
 
 import * as pdfjsLib from './lib/pdf.min.mjs';
+import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '9';
+const APP_VERSION = '10';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -20,6 +21,7 @@ const els = {
   btnUndo: $('btnUndo'), btnRedo: $('btnRedo'), btnUndoFloat: $('btnUndoFloat'), btnPen: $('btnPen'), penDot: $('penDot'),
   annotPanel: $('annotPanel'), annotColors: $('annotColors'), annotWidth: $('annotWidth'), annotWidthLabel: $('annotWidthLabel'),
   annotOpacity: $('annotOpacity'), opacityRow: $('opacityRow'), annotPreview: $('annotPreview'),
+  annotFh: $('annotFh'), fhRow: $('fhRow'),
   updateBanner: $('updateBanner'), version: $('version'),
 };
 els.version.textContent = 'version ' + APP_VERSION;
@@ -990,7 +992,8 @@ if ('serviceWorker' in navigator) {
    Annotations au stylet
    - le stylet dessine (stylo, surligneur, gomme) ; le doigt navigue
    - traits enregistrés en coordonnées de page PDF (unités PDF, origine en haut à gauche)
-   - un trait : { t: 'pen'|'hl', c: couleur, w: épaisseur, o: opacité, p: [x0,y0,x1,y1,…] }
+   - un trait : { t: 'pen'|'hl', c: couleur, w: épaisseur, o: opacité, p: [x0,y0,x1,y1,…],
+                  q: [pression0, pression1, …] si effet manuscrit, sp: 1 si pression simulée }
    ===================================================================== */
 const SVGNS = 'http://www.w3.org/2000/svg';
 
@@ -1007,7 +1010,7 @@ const WIDTHS = {            // en unités PDF (1/72 de pouce)
 const annot = {
   tool: 'pen',
   settings: {
-    pen: { color: '#000000', width: 1.4, opacity: 1 },
+    pen: { color: '#000000', width: 1.4, opacity: 1, fh: true },   // fh : effet manuscrit (pression)
     hl: { color: '#ffeb3b', width: 12, opacity: 0.4 },
     eraser: { width: 10 },
   },
@@ -1019,6 +1022,7 @@ const annot = {
 try {
   const saved = JSON.parse(localStorage.getItem('lutrin.outils') || 'null');
   if (saved) { annot.tool = saved.tool || 'pen'; Object.assign(annot.settings, saved.settings || {}); }
+  if (annot.settings.pen.fh === undefined) annot.settings.pen.fh = true;
 } catch (_) {}
 function saveToolSettings() {
   try { localStorage.setItem('lutrin.outils', JSON.stringify({ tool: annot.tool, settings: annot.settings })); } catch (_) {}
@@ -1059,9 +1063,32 @@ function pathD(p) {
   }
   return d + `L${fmt(p[2 * n - 2])} ${fmt(p[2 * n - 1])}`;
 }
-function strokeEl(s) {
+// Effet manuscrit : contour à épaisseur variable selon la pression (bibliothèque perfect-freehand)
+function freehandOutline(s, last = true) {
+  const pts = [];
+  for (let i = 0; i < s.p.length; i += 2) pts.push([s.p[i], s.p[i + 1], s.q[i / 2] ?? 0.5]);
+  return getStroke(pts, { size: s.w, thinning: 0.6, smoothing: 0.5, streamline: 0.3, simulatePressure: !!s.sp, last });
+}
+function outlineD(pts) {
+  if (!pts.length) return '';
+  let d = `M${fmt(pts[0][0])} ${fmt(pts[0][1])}Q`;
+  for (let i = 0; i < pts.length; i++) {
+    const [x0, y0] = pts[i], [x1, y1] = pts[(i + 1) % pts.length];
+    d += `${fmt(x0)} ${fmt(y0)} ${fmt((x0 + x1) / 2)} ${fmt((y0 + y1) / 2)} `;
+  }
+  return d + 'Z';
+}
+function strokeD(s, last) { return s.q ? outlineD(freehandOutline(s, last)) : pathD(s.p); }
+
+function strokeEl(s, last = true) {
   const el = document.createElementNS(SVGNS, 'path');
-  el.setAttribute('d', pathD(s.p));
+  el.setAttribute('d', strokeD(s, last));
+  if (s.q) {
+    el.setAttribute('class', 'fh');
+    el.style.fill = s.c;
+    if (s.o < 1) el.setAttribute('fill-opacity', s.o);
+    return el;
+  }
   el.setAttribute('stroke', s.c);
   el.setAttribute('stroke-width', s.w);
   if (s.o < 1) el.setAttribute('stroke-opacity', s.o);
@@ -1131,8 +1158,9 @@ function penDown(e) {
   if (tool === 'eraser') { eraseSegment(hit, hit); return; }
   const st = annot.settings[tool];
   drawing.stroke = { t: tool, c: st.color, w: st.width, o: st.opacity, p: [hit.x, hit.y] };
+  if (tool === 'pen' && st.fh) drawing.stroke.q = [e.pressure || 0.5];
   const g = state.slots[1].querySelector(`svg.annot g[data-page="${hit.n}"]`);
-  drawing.el = strokeEl(drawing.stroke);
+  drawing.el = strokeEl(drawing.stroke, false);
   if (g) g.append(drawing.el);
 }
 
@@ -1152,9 +1180,10 @@ function penMove(e) {
       const p = d.stroke.p, lx = p[p.length - 2], ly = p[p.length - 1];
       if (Math.hypot(hit.x - lx, hit.y - ly) < 0.4) continue;
       p.push(hit.x, hit.y);
+      if (d.stroke.q) d.stroke.q.push(ev.pressure || 0.5);
     }
   }
-  if (d.el) onFrame(() => { if (d.el) d.el.setAttribute('d', pathD(d.stroke.p)); });
+  if (d.el) onFrame(() => { if (d.el) d.el.setAttribute('d', strokeD(d.stroke, false)); });
 }
 
 function penUp(e) {
@@ -1167,8 +1196,13 @@ function penUp(e) {
     return;
   }
   const s = d.stroke;
-  s.p = densify(s.p, 1).map((v) => Math.round(v * 20) / 20);
-  if (s.p.length === 2) s.p.push(s.p[0], s.p[1]);       // simple point
+  const dense = densify(s.p, s.q, 1);
+  s.p = dense.p.map((v) => Math.round(v * 20) / 20);
+  if (s.q) {
+    s.q = dense.q.map((v) => Math.round(v * 100) / 100);
+    if (s.q.every((v) => v === s.q[0])) s.sp = 1;         // pas de pression transmise : simulée
+  }
+  if (s.p.length === 2) { s.p.push(s.p[0], s.p[1]); if (s.q) s.q.push(s.q[0]); }   // simple point
   const before = annot.strokes[d.n] || [];
   annot.strokes[d.n] = [...before, s];
   refreshPage(d.n);
@@ -1176,15 +1210,20 @@ function penUp(e) {
 }
 
 // Ajoute des points pour que deux points consécutifs soient à moins de « step » (utile pour gommer précisément)
-function densify(p, step) {
-  const out = [p[0], p[1]];
+function densify(p, q, step) {
+  const out = [p[0], p[1]], oq = q ? [q[0]] : null;
   for (let i = 2; i < p.length; i += 2) {
     const x0 = out[out.length - 2], y0 = out[out.length - 1], x1 = p[i], y1 = p[i + 1];
     const k = Math.floor(Math.hypot(x1 - x0, y1 - y0) / step);
-    for (let j = 1; j <= k; j++) out.push(x0 + (x1 - x0) * j / (k + 1), y0 + (y1 - y0) * j / (k + 1));
+    for (let j = 1; j <= k; j++) {
+      const t = j / (k + 1);
+      out.push(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
+      if (oq) oq.push(q[i / 2 - 1] + (q[i / 2] - q[i / 2 - 1]) * t);
+    }
     out.push(x1, y1);
+    if (oq) oq.push(q[i / 2]);
   }
-  return out;
+  return { p: out, q: oq };
 }
 
 function distToSegment(px, py, ax, ay, bx, by) {
@@ -1204,18 +1243,18 @@ function eraseSegment(a, b) {
     const reach = r + s.w / 2;
     let hit = false;
     const pieces = [];
-    let cur = [];
+    let cur = [], curQ = [];
     for (let i = 0; i < s.p.length; i += 2) {
       if (distToSegment(s.p[i], s.p[i + 1], a.x, a.y, b.x, b.y) <= reach) {
         hit = true;
-        if (cur.length >= 4) pieces.push(cur);
-        cur = [];
-      } else cur.push(s.p[i], s.p[i + 1]);
+        if (cur.length >= 4) pieces.push([cur, curQ]);
+        cur = []; curQ = [];
+      } else { cur.push(s.p[i], s.p[i + 1]); if (s.q) curQ.push(s.q[i / 2]); }
     }
     if (!hit) { out.push(s); continue; }
     changed = true;
-    if (cur.length >= 4) pieces.push(cur);
-    for (const p of pieces) out.push({ ...s, p });
+    if (cur.length >= 4) pieces.push([cur, curQ]);
+    for (const [p, q] of pieces) out.push(s.q ? { ...s, p, q } : { ...s, p });
   }
   if (!changed) return;
   if (!drawing.changes.has(n)) drawing.changes.set(n, list);
@@ -1305,6 +1344,8 @@ function buildPanel() {
   els.opacityRow.hidden = tool === 'eraser';
   if (st.opacity != null) els.annotOpacity.value = Math.round((1 - st.opacity) * 100);
   els.annotWidthLabel.textContent = tool === 'eraser' ? 'Taille de la gomme' : 'Épaisseur';
+  els.fhRow.hidden = tool !== 'pen';
+  els.annotFh.checked = !!annot.settings.pen.fh;
   updatePreview();
 }
 function updatePreview() {
@@ -1316,9 +1357,24 @@ function updatePreview() {
   path.setAttribute('display', tool === 'eraser' ? 'none' : 'inline');
   dot.setAttribute('display', tool === 'eraser' ? 'inline' : 'none');
   if (tool === 'eraser') { dot.setAttribute('r', Math.max(2, st.width * scale / 2)); return; }
-  path.setAttribute('stroke', st.color);
-  path.setAttribute('stroke-width', Math.max(0.5, st.width * scale));
-  path.setAttribute('stroke-opacity', st.opacity);
+  if (tool === 'pen' && st.fh) {     // aperçu du trait manuscrit, pression simulée qui varie
+    const pts = [];
+    for (let i = 0; i <= 60; i++) {
+      const x = 14 + i * 3.53, y = 26 - 10 * Math.sin(i / 9) + 4 * Math.sin(i / 3);
+      pts.push(x, y);
+    }
+    const q = pts.filter((_, i) => i % 2 === 0).map((_, i) => 0.25 + 0.6 * Math.abs(Math.sin(i / 14)));
+    const d = strokeD({ p: pts, q, w: Math.max(0.5, st.width * scale) });
+    path.setAttribute('d', d);
+    path.setAttribute('fill', st.color); path.setAttribute('fill-opacity', st.opacity);
+    path.setAttribute('stroke', 'none');
+  } else {
+    path.setAttribute('d', 'M14 30 C 60 6, 100 44, 140 24 S 210 14, 226 22');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', st.color);
+    path.setAttribute('stroke-width', Math.max(0.5, st.width * scale));
+    path.setAttribute('stroke-opacity', st.opacity);
+  }
   path.setAttribute('class', tool === 'hl' ? 'hl' : '');
   updatePenButton();
 }
@@ -1332,6 +1388,9 @@ els.annotPanel.querySelectorAll('[data-tool]').forEach((b) => {
 });
 els.annotWidth.addEventListener('input', () => {
   annot.settings[annot.tool].width = +els.annotWidth.value; saveToolSettings(); updatePreview();
+});
+els.annotFh.addEventListener('change', () => {
+  annot.settings.pen.fh = els.annotFh.checked; saveToolSettings(); updatePreview();
 });
 els.annotOpacity.addEventListener('input', () => {
   annot.settings[annot.tool].opacity = 1 - els.annotOpacity.value / 100; saveToolSettings(); updatePreview();

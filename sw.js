@@ -1,6 +1,6 @@
 // Service worker de Lutrin : permet à l'app de fonctionner hors ligne.
 // IMPORTANT : à chaque nouvelle version de l'app, augmenter le numéro ci-dessous.
-const VERSION = 'lutrin-v9';
+const VERSION = 'lutrin-v10';
 
 const ASSETS = [
   "./",
@@ -10,6 +10,7 @@ const ASSETS = [
   "manifest.webmanifest",
   "lib/pdf.min.mjs",
   "lib/pdf.worker.min.mjs",
+  "lib/perfect-freehand.mjs",
   "icons/icon-192.png",
   "icons/icon-512.png",
   "icons/icon-maskable-512.png",

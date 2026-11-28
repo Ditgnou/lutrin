@@ -173,6 +173,7 @@ svg.annot {
 }
 svg.annot.zanim { transition: transform .2s ease-out; }
 svg.annot path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+svg.annot path.fh { stroke: none; }
 svg.annot path.hl, #annotPreview path.hl { mix-blend-mode: multiply; }
 #hires { z-index: 1; }
 
@@ -209,3 +210,5 @@ svg.annot path.hl, #annotPreview path.hl { mix-blend-mode: multiply; }
   background: rgba(28,28,30,.75); color: #fff; display: none;
 }
 body.immersive #btnUndoFloat.show { display: grid; }
+#annotPanel .check { display: flex; align-items: center; gap: 10px; font-size: .95rem; }
+#annotPanel .check input { width: 22px; height: 22px; accent-color: var(--accent); }
