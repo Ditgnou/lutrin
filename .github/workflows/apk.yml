@@ -50,11 +50,13 @@ jobs:
             echo "::error::Les secrets KEYSTORE_BASE64 et KEYSTORE_PASSWORD ne sont pas encore enregistrés dans Settings > Secrets and variables > Actions."
             exit 1
           fi
-          echo "$KEYSTORE_BASE64" | base64 -d > lutrin.keystore
+          # Retire les espaces ou caractères invisibles ajoutés par le copier-coller
+          export KS_PASS="$(printf '%s' "$KEYSTORE_PASSWORD" | tr -cd 'A-Za-z0-9_-')"
+          printf '%s' "$KEYSTORE_BASE64" | tr -cd 'A-Za-z0-9+/=' | base64 -d > lutrin.keystore
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           "$BT/zipalign" -f -p 4 build/app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
           "$BT/apksigner" sign --ks lutrin.keystore --ks-key-alias lutrin \
-            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD --out Lutrin.apk aligned.apk
+            --ks-pass env:KS_PASS --key-pass env:KS_PASS --out Lutrin.apk aligned.apk
           rm lutrin.keystore
           "$BT/apksigner" verify --print-certs Lutrin.apk
 
