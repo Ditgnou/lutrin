@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '12';
+const APP_VERSION = '13';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -1082,13 +1082,13 @@ function pathD(p) {
 function freehandOutline(s, last = true) {
   const pts = [];
   // La pression transmise par les stylets est souvent dans une plage étroite : on l'amplifie
-  const boost = (q) => Math.min(1, Math.max(0.05, (q - 0.12) / 0.6));
+  const boost = (q) => Math.min(1, Math.max(0.1, (q - 0.08) / 0.75));
   for (let i = 0; i < s.p.length; i += 2) pts.push([s.p[i], s.p[i + 1], s.sp ? 0.5 : boost(s.q[i / 2] ?? 0.5)]);
   return getStroke(pts, {
-    size: s.w * 1.15, thinning: 0.82, smoothing: 0.55, streamline: 0.3,
+    size: s.w * 1.08, thinning: 0.7, smoothing: 0.5, streamline: 0.3,
     simulatePressure: !!s.sp, last,
-    start: { taper: s.w * 6, cap: true },      // trait qui s'affine en début et en fin, comme à la plume
-    end: { taper: s.w * 9, cap: true },
+    start: { taper: s.w * 3, cap: true },      // trait légèrement affiné en début et en fin
+    end: { taper: s.w * 4.5, cap: true },
   });
 }
 function outlineD(pts) {
