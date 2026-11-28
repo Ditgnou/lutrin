@@ -1,9 +1,9 @@
 // Lutrin — lecteur de partitions PDF
-// Version 1 : ouverture, lecture page par page, plein écran.
+// Lecture page par page, plein écran, zoom, curseur de navigation.
 
 import * as pdfjsLib from './lib/pdf.min.mjs';
 
-const APP_VERSION = '2';
+const APP_VERSION = '3';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -14,6 +14,8 @@ const els = {
   fileInput: $('fileInput'), recentTitle: $('recentTitle'), recentList: $('recentList'),
   docTitle: $('docTitle'), pageInfo: $('pageInfo'),
   viewer: $('viewer'), strip: $('strip'), toast: $('toast'),
+  btnSlider: $('btnSlider'), navbar: $('navbar'), pageSlider: $('pageSlider'),
+  navNum: $('navNum'), navTotal: $('navTotal'),
   updateBanner: $('updateBanner'), version: $('version'),
 };
 els.version.textContent = 'version ' + APP_VERSION;
@@ -159,6 +161,8 @@ async function openDocument(meta, buf) {
   if (state.pdf) { state.pdf.destroy(); state.pdf = null; }
   state.cache.clear();
   state.slots.forEach((s) => s.replaceChildren());
+  clearHires();
+  view.z = 1; view.pending = null;
 
   showReader(true);
   els.docTitle.textContent = meta.name.replace(/\.pdf$/i, '');
@@ -287,7 +291,7 @@ function fillSlot(slot, n) {
   slot.replaceChildren();
   if (n < 1 || n > state.numPages) return;
   renderPage(n).then((c) => {
-    if (slot.dataset.page == n && c.parentNode !== slot) slot.replaceChildren(c);
+    if (slot.dataset.page == n && c.parentNode !== slot) { slot.replaceChildren(c); applyAll(); }
   }).catch((e) => { if (e.message !== 'stale') console.warn('rendu page', n, e); });
 }
 
@@ -304,6 +308,8 @@ function showPage() {
   fillSlot(state.slots[2], n + 1);
   fillSlot(state.slots[0], n - 1);
   if (n + 2 <= state.numPages) renderPage(n + 2).catch(() => {});   // préparée à l'avance
+  applyAll();
+  updateNav();
   els.pageInfo.textContent = `${n} / ${state.numPages}`;
   rememberPage();
 }
@@ -315,12 +321,130 @@ function rememberPage() {
   saveTimer = setTimeout(() => { if (meta) { meta.lastPage = page; db.put('meta', meta); } }, 600);
 }
 
+/* ---------- Zoom ----------
+   « view » décrit la page courante : niveau de zoom z (1 = page entière)
+   et position L, T du coin haut-gauche de la page dans la zone d'affichage. */
+const ZMAX = 5;
+const view = { z: 1, L: 0, T: 0, pending: null };
+
+function canvasSize(slot) {
+  const c = slot && slot.firstChild;
+  if (!c || !c.style.width) return null;
+  return { w: parseFloat(c.style.width), h: parseFloat(c.style.height) };
+}
+
+// Empêche de sortir de la page ; centre la page si elle est plus petite que l'écran
+function clampView(v, size) {
+  const W = state.viewW, H = state.viewH;
+  const pw = size.w * v.z, ph = size.h * v.z;
+  const L = pw <= W ? (W - pw) / 2 : Math.min(0, Math.max(W - pw, v.L));
+  const T = ph <= H ? (H - ph) / 2 : Math.min(0, Math.max(H - ph, v.T));
+  return { z: v.z, L, T };
+}
+
+// Arrivée sur une page voisine, au même zoom : en haut à gauche (page suivante)
+// ou en bas à droite (page précédente)
+function entryView(size, forward) {
+  const far = forward ? 1e9 : -1e9;
+  return clampView({ z: view.z, L: far, T: far }, size);
+}
+
+function applySlot(slot, v, animate) {
+  const c = slot.firstChild, size = canvasSize(slot);
+  if (!size) return;
+  c.classList.toggle('zanim', !!animate);
+  if (v.z === 1) { c.style.transform = ''; return; }
+  const x0 = (state.viewW - size.w) / 2, y0 = (state.viewH - size.h) / 2;
+  c.style.transform = `translate(${v.L - x0}px, ${v.T - y0}px) scale(${v.z})`;
+}
+
+function applyAll(animate) {
+  const [prev, cur, next] = state.slots;
+  const sc = canvasSize(cur);
+  if (sc) {
+    if (view.pending) { Object.assign(view, entryView(sc, view.pending === 'next')); view.pending = null; }
+    Object.assign(view, clampView(view, sc));
+    applySlot(cur, view, animate);
+  }
+  const sp = canvasSize(prev); if (sp) applySlot(prev, entryView(sp, false));
+  const sn = canvasSize(next); if (sn) applySlot(next, entryView(sn, true));
+  scheduleHires();
+}
+
+function setView(v, animate) {
+  view.z = v.z; view.L = v.L; view.T = v.T;
+  applyAll(animate);
+}
+
+function resetZoom(animate) {
+  const size = canvasSize(state.slots[1]);
+  view.pending = null;
+  if (size) setView(clampView({ z: 1, L: 0, T: 0 }, size), animate);
+  else { view.z = 1; scheduleHires(); }
+}
+
+// Zoom autour d'un point (sx, sy) de l'écran, à partir d'un état de départ « from »
+function zoomAround(from, z, sx0, sy0, sx = sx0, sy = sy0) {
+  const u = (sx0 - from.L) / from.z, w = (sy0 - from.T) / from.z;
+  return { z, L: sx - u * z, T: sy - w * z };
+}
+
+/* Version nette de la partie visible quand on est zoomé : la page de base
+   est dessinée pour la taille « page entière » et deviendrait floue. */
+const hires = { box: $('hires'), task: null, timer: 0, shown: null };
+
+function clearHires() {
+  clearTimeout(hires.timer);
+  if (hires.task) { hires.task.cancel(); hires.task = null; }
+  hires.box.replaceChildren();
+  hires.shown = null;
+}
+
+function scheduleHires() {
+  clearTimeout(hires.timer);
+  if (hires.task) { hires.task.cancel(); hires.task = null; }
+  if (view.z <= 1.01 || !state.pdf) { clearHires(); return; }
+  const h = hires.shown;
+  if (h) {      // en attendant la nouvelle image, on déplace l'ancienne
+    const k = view.z / h.z;
+    hires.box.style.transform = `translate(${view.L - h.L * k}px, ${view.T - h.T * k}px) scale(${k})`;
+  }
+  hires.timer = setTimeout(renderHires, 160);
+}
+
+async function renderHires() {
+  const size = canvasSize(state.slots[1]);
+  if (!size || !state.pdf) return;
+  const n = state.page, token = state.docToken, v = { z: view.z, L: view.L, T: view.T };
+  const page = await state.pdf.getPage(n);
+  if (n !== state.page || token !== state.docToken || v.z !== view.z || v.L !== view.L || v.T !== view.T) return;
+  const base = page.getViewport({ scale: 1 });
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const W = state.viewW, H = state.viewH;
+  const vp = page.getViewport({ scale: (size.w / base.width) * v.z * dpr, offsetX: v.L * dpr, offsetY: v.T * dpr });
+  const c = document.createElement('canvas');
+  c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
+  c.style.width = W + 'px'; c.style.height = H + 'px';
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(v.L * dpr, v.T * dpr, size.w * v.z * dpr, size.h * v.z * dpr);
+  const task = page.render({ canvasContext: ctx, viewport: vp, background: 'rgba(0,0,0,0)' });
+  hires.task = task;
+  try { await task.promise; } catch (_) { return; }   // annulé : la vue a changé
+  if (hires.task !== task) return;
+  hires.task = null;
+  hires.box.replaceChildren(c);
+  hires.box.style.transform = '';
+  hires.shown = v;
+}
+
 /* ---------- Changement de page avec animation ---------- */
 let finishAnim = null;     // si une animation est en cours : fonction pour la terminer tout de suite
 
 function setStrip(px, animate) {
   els.strip.classList.toggle('anim', !!animate);
   els.strip.style.transform = `translate3d(${px}px,0,0)`;
+  hires.box.style.visibility = px ? 'hidden' : '';
 }
 
 function goTo(delta) {
@@ -328,6 +452,7 @@ function goTo(delta) {
   if (finishAnim) finishAnim();          // on enchaîne sans attendre la fin de l'animation
   const target = state.page + delta;
   if (target < 1 || target > state.numPages) { setStrip(0, true); return; }
+  clearHires();
   setStrip(-delta * (state.viewW + GAP), true);
   const done = () => {
     if (finishAnim !== done) return;
@@ -338,6 +463,7 @@ function goTo(delta) {
     if (delta > 0) state.slots.push(state.slots.shift());
     else state.slots.unshift(state.slots.pop());
     state.slots.forEach((s, i) => { s.style.left = `calc(${(i - 1) * 100}% + ${(i - 1) * GAP}px)`; });
+    if (view.z > 1.01) view.pending = delta > 0 ? 'next' : 'prev';
     setStrip(0, false);
     state.page = target;
     showPage();
@@ -349,77 +475,142 @@ function goTo(delta) {
 }
 
 function goToPage(n) {
+  if (!state.pdf) return;
   n = Math.min(Math.max(1, n), state.numPages);
   if (n === state.page) return;
+  if (finishAnim) finishAnim();
+  clearHires();
+  if (view.z > 1.01) view.pending = 'next';    // on arrive en haut de la page
   state.page = n; showPage();
 }
 
 /* ---------- Gestes au doigt ----------
    - glisser horizontalement : page suivante / précédente
+   - zoomé : glisser déplace la page ; arrivé au bord, un nouveau glissement tourne la page
+   - pincer à deux doigts : zoom
    - toucher le bord gauche / droit : page précédente / suivante
-   - double toucher au centre : plein écran (et retour)               */
+   - double toucher au centre : plein écran (ou retour à la page entière si zoomé) */
 const EDGE = 0.25;           // 25 % de largeur de chaque côté
 const SWIPE_MIN = 50;        // px
 const DOUBLE_TAP_MS = 320;
 
-let gesture = null;
+const pointers = new Map();  // doigts posés : id -> {x, y}
+let gesture = null;          // geste à un doigt
+let pinch = null;            // geste à deux doigts
+let multiTouch = false;      // vrai jusqu'à ce que tous les doigts soient levés après un pincement
 let lastCenterTap = { t: 0, x: 0, y: 0 };
-const activePointers = new Set();
+
+let frameJob = null, frameReq = 0;
+function onFrame(fn) {       // une seule mise à jour par image affichée
+  frameJob = fn;
+  if (!frameReq) frameReq = requestAnimationFrame(() => { frameReq = 0; const f = frameJob; frameJob = null; if (f) f(); });
+}
+
+function viewerPoint(x, y) {
+  const r = els.viewer.getBoundingClientRect();
+  return { x: x - r.left, y: y - r.top };
+}
 
 els.viewer.addEventListener('pointerdown', (e) => {
-  activePointers.add(e.pointerId);
-  if (activePointers.size > 1) {        // plusieurs doigts : on annule (le zoom viendra plus tard)
-    if (gesture && gesture.dragging) setStrip(0, true);
-    gesture = null;
-    return;
-  }
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   try { els.viewer.setPointerCapture(e.pointerId); } catch (_) {}
-  gesture = { id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: performance.now(), dragging: false, dx: 0 };
+  if (pointers.size === 2) { startPinch(); return; }
+  if (pointers.size > 2 || multiTouch) return;
+  if (finishAnim) finishAnim();
+  const size = canvasSize(state.slots[1]);
+  const pw = size ? size.w * view.z : 0;
+  gesture = {
+    id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: performance.now(),
+    mode: null, dx: 0, vx: 0, lastX: e.clientX, lastT: performance.now(),
+    L0: view.L, T0: view.T,
+    edgeL: !size || pw <= state.viewW || view.L >= -1,                  // bord gauche visible
+    edgeR: !size || pw <= state.viewW || view.L <= state.viewW - pw + 1, // bord droit visible
+  };
 });
 
-let rafPending = false;
+function startPinch() {
+  if (gesture && gesture.dx) setStrip(0, true);
+  gesture = null;
+  multiTouch = true;
+  const [a, b] = [...pointers.values()];
+  const m = viewerPoint((a.x + b.x) / 2, (a.y + b.y) / 2);
+  pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx0: m.x, my0: m.y, from: { z: view.z, L: view.L, T: view.T } };
+  view.pending = null;
+}
+
 els.viewer.addEventListener('pointermove', (e) => {
-  const g = gesture;
-  if (!g || e.pointerId !== g.id) return;
-  const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
-  if (!g.dragging && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
-    g.dragging = true;
-    if (finishAnim) finishAnim();
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (pinch && pointers.size >= 2) {
+    const [a, b] = [...pointers.values()];
+    const m = viewerPoint((a.x + b.x) / 2, (a.y + b.y) / 2);
+    const z = Math.min(ZMAX, Math.max(0.7, pinch.from.z * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d0));
+    const v = zoomAround(pinch.from, z, pinch.mx0, pinch.my0, m.x, m.y);
+    onFrame(() => setView(v));
+    return;
   }
-  if (g.dragging) {
-    const atEdge = (dx > 0 && state.page === 1) || (dx < 0 && state.page === state.numPages);
-    g.dx = atEdge ? dx * 0.3 : dx;      // effet "élastique" en début/fin de partition
-    // vitesse du doigt, pour reconnaître un petit coup rapide
-    const now = performance.now();
-    g.vx = (e.clientX - (g.lastX ?? g.x0)) / Math.max(1, now - (g.lastT ?? g.t0));
-    g.lastX = e.clientX; g.lastT = now;
-    if (!rafPending) {                  // une seule mise à jour par image affichée
-      rafPending = true;
-      requestAnimationFrame(() => { rafPending = false; if (gesture && gesture.dragging) setStrip(gesture.dx, false); });
-    }
+
+  const g = gesture;
+  if (!g || e.pointerId !== g.id || multiTouch) return;
+  const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
+  if (!g.mode) {
+    if (view.z > 1.01) { if (Math.hypot(dx, dy) > 8) g.mode = 'pan'; }
+    else if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) g.mode = 'turn';
+  }
+  const now = performance.now();
+  g.vx = (e.clientX - g.lastX) / Math.max(1, now - g.lastT);   // vitesse, pour reconnaître un petit coup rapide
+  g.lastX = e.clientX; g.lastT = now;
+
+  if (g.mode === 'turn') {
+    const atEnd = (dx > 0 && state.page === 1) || (dx < 0 && state.page === state.numPages);
+    g.dx = atEnd ? dx * 0.3 : dx;      // effet "élastique" en début/fin de partition
+    onFrame(() => setStrip(g.dx, false));
+  } else if (g.mode === 'pan') {
+    const size = canvasSize(state.slots[1]);
+    if (!size) return;
+    const want = { z: view.z, L: g.L0 + dx, T: g.T0 + dy };
+    const c = clampView(want, size);
+    let over = want.L - c.L;           // ce qui dépasse du bord : sert à tourner la page
+    if (!((over > 0 && g.edgeL) || (over < 0 && g.edgeR))) over = 0;
+    if ((over > 0 && state.page === 1) || (over < 0 && state.page === state.numPages)) over *= 0.3;
+    g.dx = over;
+    onFrame(() => { setView(c); setStrip(over, false); });
   }
 });
 
 function endPointer(e) {
-  activePointers.delete(e.pointerId);
+  if (!pointers.has(e.pointerId)) return;
+  pointers.delete(e.pointerId);
+
+  if (pinch) {
+    if (pointers.size < 2) {
+      pinch = null;
+      if (view.z < 1.05) resetZoom(true); else applyAll();
+    }
+    return;
+  }
+  if (multiTouch) { if (pointers.size === 0) multiTouch = false; return; }
+
   const g = gesture;
   if (!g || e.pointerId !== g.id) return;
   gesture = null;
-  if (e.type === 'pointercancel') { setStrip(0, true); return; }
+  if (e.type === 'pointercancel') { if (g.dx) setStrip(0, true); return; }
 
-  const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
-  if (g.dragging) {
-    const flick = Math.abs(g.vx || 0) > 0.5 && Math.abs(g.dx) > 20;   // petit coup rapide
-    if (g.dx <= -SWIPE_MIN || (flick && g.vx < 0)) goTo(+1);
-    else if (g.dx >= SWIPE_MIN || (flick && g.vx > 0)) goTo(-1);
-    else setStrip(0, true);
+  if (g.mode) {
+    const flick = Math.abs(g.vx) > 0.5 && Math.abs(g.dx) > 20;
+    if (g.dx <= -SWIPE_MIN || (flick && g.vx < 0 && g.dx < 0)) goTo(+1);
+    else if (g.dx >= SWIPE_MIN || (flick && g.vx > 0 && g.dx > 0)) goTo(-1);
+    else if (g.dx) setStrip(0, true);
     return;
   }
+
+  const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
   const isTap = Math.hypot(dx, dy) < 15 && performance.now() - g.t0 < 400;
   if (!isTap) return;
 
-  const r = els.viewer.getBoundingClientRect();
-  const fx = (e.clientX - r.left) / r.width;
+  const p = viewerPoint(e.clientX, e.clientY);
+  const fx = p.x / state.viewW;
   if (fx < EDGE) { goTo(-1); return; }
   if (fx > 1 - EDGE) { goTo(+1); return; }
 
@@ -427,13 +618,52 @@ function endPointer(e) {
   if (now - lastCenterTap.t < DOUBLE_TAP_MS &&
       Math.hypot(e.clientX - lastCenterTap.x, e.clientY - lastCenterTap.y) < 60) {
     lastCenterTap.t = 0;
-    setImmersive(!document.body.classList.contains('immersive'));
+    if (view.z > 1.01) resetZoom(true);
+    else setImmersive(!document.body.classList.contains('immersive'));
   } else {
     lastCenterTap = { t: now, x: e.clientX, y: e.clientY };
   }
 }
 els.viewer.addEventListener('pointerup', endPointer);
 els.viewer.addEventListener('pointercancel', endPointer);
+
+// Molette (souris / pavé tactile) : zoom
+els.viewer.addEventListener('wheel', (e) => {
+  if (!state.pdf) return;
+  e.preventDefault();
+  const p = viewerPoint(e.clientX, e.clientY);
+  const z = Math.min(ZMAX, Math.max(1, view.z * Math.exp(-e.deltaY * 0.002)));
+  if (z === 1) resetZoom(); else setView(zoomAround(view, z, p.x, p.y));
+}, { passive: false });
+
+/* ---------- Curseur de navigation ---------- */
+let sliderOn = false;
+try { sliderOn = localStorage.getItem('lutrin.curseur') === '1'; } catch (_) {}
+
+function showSlider(on) {
+  sliderOn = on;
+  try { localStorage.setItem('lutrin.curseur', on ? '1' : '0'); } catch (_) {}
+  els.navbar.hidden = !on;
+  els.btnSlider.classList.toggle('on', on);
+}
+els.btnSlider.onclick = () => showSlider(!sliderOn);
+
+function updateNav() {
+  els.pageSlider.max = state.numPages;
+  els.pageSlider.value = state.page;
+  els.navNum.textContent = state.page;
+  els.navTotal.textContent = state.numPages;
+}
+
+let sliderTimer = 0;
+els.pageSlider.addEventListener('input', () => {
+  const n = +els.pageSlider.value;
+  els.navNum.textContent = n;
+  toast(`${n} / ${state.numPages}`, 700);
+  clearTimeout(sliderTimer);
+  sliderTimer = setTimeout(() => goToPage(n), 90);   // évite de tout redessiner à chaque cran
+});
+els.pageSlider.addEventListener('change', () => { clearTimeout(sliderTimer); goToPage(+els.pageSlider.value); });
 
 // Clavier et pédales Bluetooth (qui envoient généralement flèches ou Page suiv./préc.)
 document.addEventListener('keydown', (e) => {
@@ -479,6 +709,8 @@ new ResizeObserver(() => {
   if (measure()) {
     if (finishAnim) finishAnim();
     setStrip(0, false);
+    clearHires();
+    view.z = 1; view.pending = null;
     state.slots.forEach((sl) => { delete sl.dataset.page; });
     showPage();
   }
@@ -550,3 +782,4 @@ async function openSharedFile() {
 
 refreshLibrary();
 openSharedFile();
+showSlider(sliderOn);

@@ -35,6 +35,9 @@
       </button>
       <div id="docTitle"></div>
       <div id="pageInfo"></div>
+      <button id="btnSlider" class="icon" aria-label="Afficher le curseur de pages">
+        <svg viewBox="0 0 24 24"><path d="M3 12h18"/><circle cx="9" cy="12" r="3" fill="currentColor"/></svg>
+      </button>
       <button id="btnOpen" class="icon" aria-label="Ouvrir un autre PDF">
         <svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg>
       </button>
@@ -44,6 +47,12 @@
     </div>
     <div id="viewer">
       <div id="strip"></div>
+      <div id="hires"></div>
+    </div>
+    <div id="navbar" hidden>
+      <span id="navNum">1</span>
+      <input type="range" id="pageSlider" min="1" max="1" value="1" step="1" aria-label="Aller à la page">
+      <span id="navTotal">1</span>
     </div>
     <div id="toast"></div>
   </section>
