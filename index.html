@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#1c1c1e">
+  <meta name="description" content="Lire et annoter ses partitions PDF">
+  <title>Lutrin</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+
+  <!-- Écran d'accueil : bibliothèque -->
+  <main id="library" class="screen">
+    <header class="lib-header">
+      <img src="icons/icon-192.png" alt="" width="56" height="56">
+      <h1>Lutrin</h1>
+    </header>
+    <button id="btnOpenBig" class="primary">Ouvrir une partition</button>
+    <p class="hint">Depuis la tablette ou Google Drive</p>
+    <h2 id="recentTitle" hidden>Récemment ouvertes</h2>
+    <ul id="recentList"></ul>
+    <p class="version" id="version"></p>
+  </main>
+
+  <!-- Lecteur -->
+  <section id="reader" class="screen" hidden>
+    <div id="toolbar">
+      <button id="btnBack" class="icon" aria-label="Bibliothèque">
+        <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+      </button>
+      <div id="docTitle"></div>
+      <div id="pageInfo"></div>
+      <button id="btnOpen" class="icon" aria-label="Ouvrir un autre PDF">
+        <svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg>
+      </button>
+      <button id="btnFull" class="icon" aria-label="Plein écran">
+        <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+      </button>
+    </div>
+    <div id="viewer">
+      <div id="strip"></div>
+    </div>
+    <div id="toast"></div>
+  </section>
+
+  <input type="file" id="fileInput" accept="application/pdf,.pdf" hidden>
+  <div id="updateBanner" hidden>Nouvelle version disponible — touchez ici pour mettre à jour</div>
+</body>
+</html>

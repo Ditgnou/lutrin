@@ -1,0 +1,474 @@
+// Lutrin — lecteur de partitions PDF
+// Version 1 : ouverture, lecture page par page, plein écran.
+
+import * as pdfjsLib from './lib/pdf.min.mjs';
+
+const APP_VERSION = '1';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
+
+const $ = (id) => document.getElementById(id);
+const els = {
+  library: $('library'), reader: $('reader'),
+  btnOpenBig: $('btnOpenBig'), btnOpen: $('btnOpen'), btnBack: $('btnBack'), btnFull: $('btnFull'),
+  fileInput: $('fileInput'), recentTitle: $('recentTitle'), recentList: $('recentList'),
+  docTitle: $('docTitle'), pageInfo: $('pageInfo'),
+  viewer: $('viewer'), strip: $('strip'), toast: $('toast'),
+  updateBanner: $('updateBanner'), version: $('version'),
+};
+els.version.textContent = 'version ' + APP_VERSION;
+
+/* =====================================================================
+   Stockage local (IndexedDB) : les PDF ouverts sont gardés dans l'app
+   pour pouvoir les rouvrir hors ligne, et la dernière page lue.
+   ===================================================================== */
+const db = {
+  _p: null,
+  open() {
+    if (!this._p) this._p = new Promise((resolve, reject) => {
+      const req = indexedDB.open('lutrin', 1);
+      req.onupgradeneeded = () => {
+        const d = req.result;
+        d.createObjectStore('files');                 // id -> Blob du PDF
+        d.createObjectStore('meta', { keyPath: 'id' }); // id -> infos
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    return this._p;
+  },
+  async tx(store, mode, fn) {
+    const d = await this.open();
+    return new Promise((resolve, reject) => {
+      const t = d.transaction(store, mode);
+      const r = fn(t.objectStore(store));
+      t.oncomplete = () => resolve(r && r.result);
+      t.onerror = () => reject(t.error);
+    });
+  },
+  get: (s, k) => db.tx(s, 'readonly', (st) => st.get(k)),
+  put: (s, v, k) => db.tx(s, 'readwrite', (st) => st.put(v, k)),
+  del: (s, k) => db.tx(s, 'readwrite', (st) => st.delete(k)),
+  all: (s) => db.tx(s, 'readonly', (st) => st.getAll()),
+};
+
+// Demande au navigateur de ne pas effacer nos données en cas de manque de place
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+// Identifiant unique d'un PDF = empreinte de son contenu.
+// Ainsi, rouvrir le même fichier (même depuis Drive) retrouve ses infos.
+async function fingerprint(buf) {
+  const h = await crypto.subtle.digest('SHA-256', buf);
+  return [...new Uint8Array(h)].slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/* =====================================================================
+   Bibliothèque
+   ===================================================================== */
+async function refreshLibrary() {
+  let list = [];
+  try { list = await db.all('meta'); } catch (e) { console.warn(e); }
+  list.sort((a, b) => b.lastOpened - a.lastOpened);
+  els.recentTitle.hidden = list.length === 0;
+  els.recentList.replaceChildren(...list.map((m) => {
+    const li = document.createElement('li');
+    const open = document.createElement('button');
+    open.className = 'open';
+    open.innerHTML = `<span class="name"></span><span class="meta"></span>`;
+    open.querySelector('.name').textContent = m.name.replace(/\.pdf$/i, '');
+    open.querySelector('.meta').textContent =
+      `${m.numPages || '?'} pages · lu le ${new Date(m.lastOpened).toLocaleDateString('fr-FR')}`;
+    open.onclick = () => openFromLibrary(m.id);
+    const del = document.createElement('button');
+    del.className = 'del'; del.textContent = '×'; del.setAttribute('aria-label', 'Retirer de la liste');
+    del.onclick = async () => {
+      if (!confirm(`Retirer « ${m.name} » de la liste ?\n(Le fichier original n'est pas supprimé.)`)) return;
+      await db.del('meta', m.id); await db.del('files', m.id);
+      refreshLibrary();
+    };
+    li.append(open, del);
+    return li;
+  }));
+}
+
+function pickFile() { els.fileInput.value = ''; els.fileInput.click(); }
+els.btnOpenBig.onclick = pickFile;
+els.btnOpen.onclick = pickFile;
+
+els.fileInput.onchange = async () => {
+  const file = els.fileInput.files[0];
+  if (!file) return;
+  try {
+    const buf = await file.arrayBuffer();
+    const id = await fingerprint(buf);
+    const old = await db.get('meta', id);
+    const meta = old || { id, name: file.name, lastPage: 1 };
+    meta.name = file.name;
+    meta.lastOpened = Date.now();
+    await db.put('files', file, id);
+    await db.put('meta', meta);
+    await openDocument(meta, buf);
+  } catch (e) {
+    console.error(e);
+    alert("Impossible d'ouvrir ce fichier.\n" + (e.message || e));
+  }
+};
+
+async function openFromLibrary(id) {
+  try {
+    const meta = await db.get('meta', id);
+    const blob = await db.get('files', id);
+    if (!meta || !blob) throw new Error('Fichier introuvable dans la bibliothèque.');
+    meta.lastOpened = Date.now();
+    db.put('meta', meta);
+    await openDocument(meta, await blob.arrayBuffer());
+  } catch (e) {
+    console.error(e);
+    alert("Impossible d'ouvrir ce fichier.\n" + (e.message || e));
+  }
+}
+
+/* =====================================================================
+   Lecteur
+   ===================================================================== */
+const GAP = 32;   // espace entre deux pages pendant le glissement (px)
+
+const state = {
+  pdf: null, meta: null, page: 1, numPages: 0,
+  docToken: 0,          // change à chaque ouverture, pour ignorer les rendus périmés
+  cache: new Map(),     // "page@LxH" -> Promise<canvas>
+  slots: [],            // 3 emplacements : précédente, courante, suivante
+  viewW: 0, viewH: 0,
+};
+
+// Crée les 3 emplacements de page dans la "bande" qui glisse
+for (let i = -1; i <= 1; i++) {
+  const s = document.createElement('div');
+  s.className = 'slot';
+  s.style.left = `calc(${i * 100}% + ${i * GAP}px)`;
+  els.strip.append(s);
+  state.slots.push(s);
+}
+
+async function openDocument(meta, buf) {
+  const token = ++state.docToken;
+  if (state.pdf) { state.pdf.destroy(); state.pdf = null; }
+  state.cache.clear();
+  state.slots.forEach((s) => s.replaceChildren());
+
+  showReader(true);
+  els.docTitle.textContent = meta.name.replace(/\.pdf$/i, '');
+  els.pageInfo.textContent = '';
+  els.viewer.classList.add('loading');
+
+  let pdf;
+  try {
+    pdf = await pdfjsLib.getDocument({
+      data: new Uint8Array(buf),
+      standardFontDataUrl: './lib/standard_fonts/',
+    }).promise;
+  } catch (e) {
+    els.viewer.classList.remove('loading');
+    if (token === state.docToken) history.back();   // retour à la bibliothèque
+    if (e && e.name === 'PasswordException') throw new Error('Ce PDF est protégé par un mot de passe.');
+    throw e;
+  }
+  if (token !== state.docToken) { pdf.destroy(); return; }
+
+  state.pdf = pdf;
+  state.meta = meta;
+  state.numPages = pdf.numPages;
+  if (meta.numPages !== pdf.numPages) { meta.numPages = pdf.numPages; db.put('meta', meta); }
+  state.page = Math.min(Math.max(1, meta.lastPage || 1), state.numPages);
+  els.viewer.classList.remove('loading');
+  measure();
+  showPage();
+}
+
+function showReader(on) {
+  if (on && els.reader.hidden) {
+    els.library.hidden = true;
+    els.reader.hidden = false;
+    // Le bouton « retour » d'Android ramènera à la bibliothèque
+    history.pushState({ reader: true }, '');
+    keepScreenOn(true);
+  } else if (!on && !els.reader.hidden) {
+    setImmersive(false);
+    els.reader.hidden = true;
+    els.library.hidden = false;
+    keepScreenOn(false);
+    if (state.pdf) { state.pdf.destroy(); state.pdf = null; }
+    state.docToken++;
+    state.cache.clear();
+    state.slots.forEach((s) => s.replaceChildren());
+    refreshLibrary();
+  }
+}
+
+els.btnBack.onclick = () => history.back();
+window.addEventListener('popstate', () => { if (!els.reader.hidden) showReader(false); });
+
+/* ---------- Rendu des pages ---------- */
+function measure() {
+  const r = els.viewer.getBoundingClientRect();
+  const w = Math.round(r.width), h = Math.round(r.height);
+  const changed = w !== state.viewW || h !== state.viewH;
+  state.viewW = w; state.viewH = h;
+  return changed;
+}
+
+function renderPage(n) {
+  const key = `${n}@${state.viewW}x${state.viewH}`;
+  if (state.cache.has(key)) return state.cache.get(key);
+  const pdf = state.pdf, token = state.docToken;
+  const W = state.viewW, H = state.viewH;
+  const p = (async () => {
+    const page = await pdf.getPage(n);
+    const base = page.getViewport({ scale: 1 });
+    const fit = Math.min(W / base.width, H / base.height);   // page entière visible
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    let scale = fit * dpr;
+    const MAX_PIXELS = 16e6;                                   // limite mémoire
+    if (base.width * base.height * scale * scale > MAX_PIXELS) {
+      scale = Math.sqrt(MAX_PIXELS / (base.width * base.height));
+    }
+    const vp = page.getViewport({ scale });
+    const c = document.createElement('canvas');
+    c.width = Math.floor(vp.width);
+    c.height = Math.floor(vp.height);
+    c.style.width = Math.floor(base.width * fit) + 'px';
+    c.style.height = Math.floor(base.height * fit) + 'px';
+    const ctx = c.getContext('2d', { alpha: false });
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    if (token !== state.docToken) return c;
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    return c;
+  })();
+  p.catch(() => state.cache.delete(key));
+  state.cache.set(key, p);
+  return p;
+}
+
+function fillSlot(slot, n) {
+  slot.dataset.page = n;
+  slot.replaceChildren();
+  if (n < 1 || n > state.numPages) return;
+  renderPage(n).then((c) => {
+    if (slot.dataset.page == n && c.parentNode !== slot) slot.replaceChildren(c);
+  }).catch((e) => console.warn('rendu page', n, e));
+}
+
+function showPage() {
+  if (!state.pdf) return;
+  const n = state.page;
+  // Libère les pages éloignées pour économiser la mémoire
+  const suffix = `@${state.viewW}x${state.viewH}`;
+  for (const k of state.cache.keys()) {
+    const [pg, size] = k.split('@');
+    if ('@' + size !== suffix || Math.abs(+pg - n) > 2) state.cache.delete(k);
+  }
+  fillSlot(state.slots[1], n);      // courante d'abord
+  fillSlot(state.slots[0], n - 1);
+  fillSlot(state.slots[2], n + 1);
+  els.pageInfo.textContent = `${n} / ${state.numPages}`;
+  rememberPage();
+}
+
+let saveTimer = 0;
+function rememberPage() {
+  clearTimeout(saveTimer);
+  const meta = state.meta, page = state.page;
+  saveTimer = setTimeout(() => { if (meta) { meta.lastPage = page; db.put('meta', meta); } }, 600);
+}
+
+/* ---------- Changement de page avec animation ---------- */
+let animating = false;
+
+function setStrip(px, animate) {
+  els.strip.classList.toggle('anim', !!animate);
+  els.strip.style.transform = `translateX(${px}px)`;
+}
+
+function goTo(delta) {
+  if (!state.pdf || animating) return;
+  const target = state.page + delta;
+  if (target < 1 || target > state.numPages) { setStrip(0, true); return; }
+  animating = true;
+  setStrip(-delta * (state.viewW + GAP), true);
+  const done = () => {
+    els.strip.removeEventListener('transitionend', done);
+    clearTimeout(fallback);
+    // On fait tourner les emplacements au lieu de tout redessiner
+    if (delta > 0) state.slots.push(state.slots.shift());
+    else state.slots.unshift(state.slots.pop());
+    state.slots.forEach((s, i) => { s.style.left = `calc(${(i - 1) * 100}% + ${(i - 1) * GAP}px)`; });
+    setStrip(0, false);
+    state.page = target;
+    showPage();
+    animating = false;
+    if (document.body.classList.contains('immersive')) toast(`${state.page} / ${state.numPages}`);
+  };
+  const fallback = setTimeout(done, 400);
+  els.strip.addEventListener('transitionend', done);
+}
+
+function goToPage(n) {
+  n = Math.min(Math.max(1, n), state.numPages);
+  if (n === state.page) return;
+  state.page = n; showPage();
+}
+
+/* ---------- Gestes au doigt ----------
+   - glisser horizontalement : page suivante / précédente
+   - toucher le bord gauche / droit : page précédente / suivante
+   - double toucher au centre : plein écran (et retour)               */
+const EDGE = 0.25;           // 25 % de largeur de chaque côté
+const SWIPE_MIN = 50;        // px
+const DOUBLE_TAP_MS = 320;
+
+let gesture = null;
+let lastCenterTap = { t: 0, x: 0, y: 0 };
+const activePointers = new Set();
+
+els.viewer.addEventListener('pointerdown', (e) => {
+  activePointers.add(e.pointerId);
+  if (activePointers.size > 1) {        // plusieurs doigts : on annule (le zoom viendra plus tard)
+    if (gesture && gesture.dragging) setStrip(0, true);
+    gesture = null;
+    return;
+  }
+  if (animating) return;
+  try { els.viewer.setPointerCapture(e.pointerId); } catch (_) {}
+  gesture = { id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: performance.now(), dragging: false, dx: 0 };
+});
+
+els.viewer.addEventListener('pointermove', (e) => {
+  const g = gesture;
+  if (!g || e.pointerId !== g.id) return;
+  const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
+  if (!g.dragging && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) g.dragging = true;
+  if (g.dragging) {
+    const atEdge = (dx > 0 && state.page === 1) || (dx < 0 && state.page === state.numPages);
+    g.dx = atEdge ? dx * 0.3 : dx;      // effet "élastique" en début/fin de partition
+    setStrip(g.dx, false);
+  }
+});
+
+function endPointer(e) {
+  activePointers.delete(e.pointerId);
+  const g = gesture;
+  if (!g || e.pointerId !== g.id) return;
+  gesture = null;
+  if (e.type === 'pointercancel') { setStrip(0, true); return; }
+
+  const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
+  if (g.dragging) {
+    if (g.dx <= -SWIPE_MIN) goTo(+1);
+    else if (g.dx >= SWIPE_MIN) goTo(-1);
+    else setStrip(0, true);
+    return;
+  }
+  const isTap = Math.hypot(dx, dy) < 15 && performance.now() - g.t0 < 400;
+  if (!isTap) return;
+
+  const r = els.viewer.getBoundingClientRect();
+  const fx = (e.clientX - r.left) / r.width;
+  if (fx < EDGE) { goTo(-1); return; }
+  if (fx > 1 - EDGE) { goTo(+1); return; }
+
+  const now = performance.now();
+  if (now - lastCenterTap.t < DOUBLE_TAP_MS &&
+      Math.hypot(e.clientX - lastCenterTap.x, e.clientY - lastCenterTap.y) < 60) {
+    lastCenterTap.t = 0;
+    setImmersive(!document.body.classList.contains('immersive'));
+  } else {
+    lastCenterTap = { t: now, x: e.clientX, y: e.clientY };
+  }
+}
+els.viewer.addEventListener('pointerup', endPointer);
+els.viewer.addEventListener('pointercancel', endPointer);
+
+// Clavier et pédales Bluetooth (qui envoient généralement flèches ou Page suiv./préc.)
+document.addEventListener('keydown', (e) => {
+  if (els.reader.hidden) return;
+  if (['ArrowRight', 'ArrowDown', 'PageDown', ' '].includes(e.key)) { e.preventDefault(); goTo(+1); }
+  else if (['ArrowLeft', 'ArrowUp', 'PageUp'].includes(e.key)) { e.preventDefault(); goTo(-1); }
+  else if (e.key === 'Home') goToPage(1);
+  else if (e.key === 'End') goToPage(state.numPages);
+});
+
+/* ---------- Plein écran ---------- */
+function setImmersive(on) {
+  document.body.classList.toggle('immersive', on);
+  try {
+    if (on && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+    } else if (!on && document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+  } catch (_) { /* plein écran non disponible : on masque quand même les barres */ }
+  if (on) toast('Double-toucher pour réafficher les menus', 1800);
+}
+els.btnFull.onclick = () => setImmersive(true);
+
+// Si Android quitte le plein écran (geste retour), on réaffiche les menus
+document.addEventListener('fullscreenchange', () => {
+  if (!document.fullscreenElement && document.body.classList.contains('immersive')) {
+    document.body.classList.remove('immersive');
+  }
+});
+
+let toastTimer = 0;
+function toast(msg, ms = 900) {
+  els.toast.textContent = msg;
+  els.toast.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => els.toast.classList.remove('show'), ms);
+}
+
+/* ---------- Taille d'écran / rotation ---------- */
+new ResizeObserver(() => {
+  if (!state.pdf) return;
+  if (measure()) { setStrip(0, false); showPage(); }
+}).observe(els.viewer);
+
+/* ---------- Garder l'écran allumé pendant la lecture ---------- */
+let wakeLock = null;
+async function keepScreenOn(on) {
+  try {
+    if (on && 'wakeLock' in navigator && document.visibilityState === 'visible') {
+      wakeLock = await navigator.wakeLock.request('screen');
+    } else if (!on && wakeLock) {
+      await wakeLock.release(); wakeLock = null;
+    }
+  } catch (_) {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && !els.reader.hidden) keepScreenOn(true);
+});
+
+/* =====================================================================
+   Mode hors ligne (service worker) et mises à jour
+   ===================================================================== */
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').then((reg) => {
+    if (reg.waiting && navigator.serviceWorker.controller) els.updateBanner.hidden = false;
+    reg.addEventListener('updatefound', () => {
+      const nw = reg.installing;
+      nw && nw.addEventListener('statechange', () => {
+        if (nw.state === 'installed' && navigator.serviceWorker.controller) els.updateBanner.hidden = false;
+      });
+    });
+    els.updateBanner.onclick = () => {
+      if (reg.waiting) reg.waiting.postMessage('skipWaiting'); else location.reload();
+    };
+  }).catch((e) => console.warn('SW', e));
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (els.updateBanner.hidden || reloading) return;   // uniquement après un toucher sur la bannière
+    reloading = true; location.reload();
+  });
+}
+
+refreshLibrary();
