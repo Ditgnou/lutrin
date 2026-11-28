@@ -34,5 +34,11 @@ console.log('fileHandlers', JSON.stringify(twa.fileHandlers), 'shareTarget', JSO
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });
 await new TwaGenerator().createTwaProject(OUT, twa, new ConsoleLog('lutrin'));
+// Pas de compression du code : elle renomme un composant interne de la
+// bibliothèque Google, ce qui fait planter l'app à l'ouverture d'un PDF.
+const gradleFile = OUT + '/app/build.gradle';
+const gradle = fs.readFileSync(gradleFile, 'utf8');
+if (!gradle.includes('minifyEnabled true')) throw new Error('minifyEnabled introuvable dans build.gradle');
+fs.writeFileSync(gradleFile, gradle.replace('minifyEnabled true', 'minifyEnabled false'));
 fs.writeFileSync(OUT + '/twa-manifest.json', JSON.stringify(twa.toJson(), null, 2));
 console.log('Projet Android généré dans', OUT);

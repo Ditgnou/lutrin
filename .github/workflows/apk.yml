@@ -82,18 +82,35 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Installer l'APK sur un Android virtuel
+      - name: Créer un PDF de test
+        run: |
+          printf '%s\n' '%PDF-1.1' '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj' \
+            '2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj' \
+            '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]>>endobj' \
+            'trailer<</Root 1 0 R>>' '%%EOF' > test.pdf
+
+      - name: Installer l'APK et ouvrir un PDF avec, sur un Android virtuel
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
-          target: google_apis
+          target: google_apis_playstore
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
           script: |
             adb install -r Lutrin.apk
-            adb shell pm list packages | grep io.github.ditgnou.lutrin
             adb shell cmd package query-activities -a android.intent.action.VIEW -t application/pdf -d content://test/x.pdf | grep -i lutrin
+            adb push test.pdf /sdcard/Download/test.pdf
+            adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/test.pdf
+            sleep 5
+            ID=$(adb shell content query --uri content://media/external/downloads --projection _id:_display_name | grep test.pdf | sed -E 's/.*_id=([0-9]+).*/\1/' | head -1); echo "ID=$ID"
+            adb logcat -c
+            adb shell am start -W -a android.intent.action.VIEW -t application/pdf -d content://media/external/downloads/$ID --grant-read-uri-permission -n io.github.ditgnou.lutrin/.FileHandlingActivity0
+            sleep 15
+            adb logcat -d -b crash > crash.txt || true
+            cat crash.txt
+            if grep -q "io.github.ditgnou.lutrin" crash.txt; then echo "::error::Lutrin a planté à l'ouverture du PDF"; exit 1; fi
+            adb shell dumpsys activity activities | grep -iE "topResumedActivity|ResumedActivity" | head -3
 
   publier:
     needs: tester
