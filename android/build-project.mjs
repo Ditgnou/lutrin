@@ -26,6 +26,10 @@ if (process.env.ICON_BASE) {          // tests locaux uniquement
   twa.iconUrl = process.env.ICON_BASE + 'icons/icon-512.png';
   twa.maskableIconUrl = process.env.ICON_BASE + 'icons/icon-maskable-512.png';
 }
+// Android n'accepte que de vrais types MIME (« application/pdf »), pas des extensions (« .pdf »)
+if (twa.shareTarget && twa.shareTarget.params && twa.shareTarget.params.files) {
+  for (const f of twa.shareTarget.params.files) f.accept = f.accept.filter((a) => a.includes('/'));
+}
 console.log('fileHandlers', JSON.stringify(twa.fileHandlers), 'shareTarget', JSON.stringify(twa.shareTarget));
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });
