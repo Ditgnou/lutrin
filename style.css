@@ -90,7 +90,7 @@ h2 { font-size: 1rem; color: var(--muted); font-weight: 500; margin: 0 0 10px; }
   touch-action: none; user-select: none; -webkit-user-select: none;
 }
 #strip { position: absolute; inset: 0; will-change: transform; }
-#strip.anim { transition: transform .22s ease-out; }
+#strip.anim { transition: transform .18s cubic-bezier(.2,.7,.3,1); }
 
 .slot {
   position: absolute; top: 0; bottom: 0; width: 100%;

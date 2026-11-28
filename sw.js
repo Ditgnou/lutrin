@@ -1,6 +1,6 @@
 // Service worker de Lutrin : permet à l'app de fonctionner hors ligne.
 // IMPORTANT : à chaque nouvelle version de l'app, augmenter le numéro ci-dessous.
-const VERSION = 'lutrin-v1';
+const VERSION = 'lutrin-v2';
 
 const ASSETS = [
   "./",
@@ -50,6 +50,25 @@ self.addEventListener('message', (e) => { if (e.data === 'skipWaiting') self.ski
 // prochain lancement (ou tout de suite via la bannière « mise à jour »).
 self.addEventListener('fetch', (e) => {
   const req = e.request;
+
+  // PDF reçu via « Partager → Lutrin » : on le met de côté, puis on ouvre l'app
+  if (req.method === 'POST' && new URL(req.url).pathname.endsWith('/share-target')) {
+    e.respondWith((async () => {
+      try {
+        const form = await req.formData();
+        const file = form.getAll('pdf').find((f) => f && f.size);
+        if (file) {
+          const inbox = await caches.open('lutrin-inbox');
+          await inbox.put('./inbox.pdf', new Response(file, {
+            headers: { 'Content-Type': 'application/pdf', 'X-Name': encodeURIComponent(file.name || 'partition.pdf') },
+          }));
+        }
+      } catch (err) { /* rien reçu */ }
+      return Response.redirect('./?partage=1', 303);
+    })());
+    return;
+  }
+
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
   e.respondWith((async () => {
     const cache = await caches.open(VERSION);

@@ -3,7 +3,7 @@
 
 import * as pdfjsLib from './lib/pdf.min.mjs';
 
-const APP_VERSION = '1';
+const APP_VERSION = '2';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -95,15 +95,19 @@ function pickFile() { els.fileInput.value = ''; els.fileInput.click(); }
 els.btnOpenBig.onclick = pickFile;
 els.btnOpen.onclick = pickFile;
 
-els.fileInput.onchange = async () => {
+els.fileInput.onchange = () => {
   const file = els.fileInput.files[0];
-  if (!file) return;
+  if (file) openFile(file);
+};
+
+// Ouvre un fichier PDF (choisi, partagé ou ouvert avec Lutrin) et le garde dans la bibliothèque
+async function openFile(file, name = file.name) {
   try {
     const buf = await file.arrayBuffer();
     const id = await fingerprint(buf);
     const old = await db.get('meta', id);
-    const meta = old || { id, name: file.name, lastPage: 1 };
-    meta.name = file.name;
+    const meta = old || { id, name, lastPage: 1 };
+    meta.name = name || meta.name || 'partition.pdf';
     meta.lastOpened = Date.now();
     await db.put('files', file, id);
     await db.put('meta', meta);
@@ -112,7 +116,7 @@ els.fileInput.onchange = async () => {
     console.error(e);
     alert("Impossible d'ouvrir ce fichier.\n" + (e.message || e));
   }
-};
+}
 
 async function openFromLibrary(id) {
   try {
@@ -217,46 +221,74 @@ function measure() {
   return changed;
 }
 
+/* Les pages sont dessinées une à une, dans l'ordre de priorité :
+   courante, suivante, précédente, suivante+1… Une page qu'on a déjà
+   dépassée n'est plus dessinée inutilement. */
+const renderQueue = [];
+let rendering = false;
+
+function priority(n) {
+  const d = n - state.page;
+  return d >= 0 ? d * 2 : -d * 2 + 1;    // on privilégie le sens de lecture
+}
+
 function renderPage(n) {
   const key = `${n}@${state.viewW}x${state.viewH}`;
   if (state.cache.has(key)) return state.cache.get(key);
-  const pdf = state.pdf, token = state.docToken;
-  const W = state.viewW, H = state.viewH;
-  const p = (async () => {
-    const page = await pdf.getPage(n);
-    const base = page.getViewport({ scale: 1 });
-    const fit = Math.min(W / base.width, H / base.height);   // page entière visible
-    const dpr = Math.min(window.devicePixelRatio || 1, 3);
-    let scale = fit * dpr;
-    const MAX_PIXELS = 16e6;                                   // limite mémoire
-    if (base.width * base.height * scale * scale > MAX_PIXELS) {
-      scale = Math.sqrt(MAX_PIXELS / (base.width * base.height));
-    }
-    const vp = page.getViewport({ scale });
-    const c = document.createElement('canvas');
-    c.width = Math.floor(vp.width);
-    c.height = Math.floor(vp.height);
-    c.style.width = Math.floor(base.width * fit) + 'px';
-    c.style.height = Math.floor(base.height * fit) + 'px';
-    const ctx = c.getContext('2d', { alpha: false });
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, c.width, c.height);
-    if (token !== state.docToken) return c;
-    await page.render({ canvasContext: ctx, viewport: vp }).promise;
-    return c;
-  })();
-  p.catch(() => state.cache.delete(key));
+  let job;
+  const p = new Promise((resolve, reject) => {
+    job = { n, key, resolve, reject, token: state.docToken, pdf: state.pdf, W: state.viewW, H: state.viewH };
+  });
+  p.catch(() => { if (state.cache.get(key) === p) state.cache.delete(key); });
   state.cache.set(key, p);
+  renderQueue.push(job);
+  pumpRenders();
   return p;
 }
 
+async function pumpRenders() {
+  if (rendering) return;
+  rendering = true;
+  while (renderQueue.length) {
+    renderQueue.sort((a, b) => priority(a.n) - priority(b.n));
+    const job = renderQueue.shift();
+    if (job.token !== state.docToken || !state.cache.has(job.key)) { job.reject(new Error('stale')); continue; }
+    try { job.resolve(await drawPage(job)); } catch (e) { job.reject(e); }
+  }
+  rendering = false;
+}
+
+async function drawPage({ pdf, n, W, H }) {
+  const page = await pdf.getPage(n);
+  const base = page.getViewport({ scale: 1 });
+  const fit = Math.min(W / base.width, H / base.height);   // page entière visible
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);   // au-delà, l'œil ne voit pas la différence
+  let scale = fit * dpr;
+  const MAX_PIXELS = 8e6;                                    // limite mémoire / fluidité
+  if (base.width * base.height * scale * scale > MAX_PIXELS) {
+    scale = Math.sqrt(MAX_PIXELS / (base.width * base.height));
+  }
+  const vp = page.getViewport({ scale });
+  const c = document.createElement('canvas');
+  c.width = Math.floor(vp.width);
+  c.height = Math.floor(vp.height);
+  c.style.width = Math.floor(base.width * fit) + 'px';
+  c.style.height = Math.floor(base.height * fit) + 'px';
+  const ctx = c.getContext('2d', { alpha: false });
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  return c;
+}
+
 function fillSlot(slot, n) {
+  if (slot.dataset.page == n && slot.firstChild) return;   // déjà en place
   slot.dataset.page = n;
   slot.replaceChildren();
   if (n < 1 || n > state.numPages) return;
   renderPage(n).then((c) => {
     if (slot.dataset.page == n && c.parentNode !== slot) slot.replaceChildren(c);
-  }).catch((e) => console.warn('rendu page', n, e));
+  }).catch((e) => { if (e.message !== 'stale') console.warn('rendu page', n, e); });
 }
 
 function showPage() {
@@ -266,11 +298,12 @@ function showPage() {
   const suffix = `@${state.viewW}x${state.viewH}`;
   for (const k of state.cache.keys()) {
     const [pg, size] = k.split('@');
-    if ('@' + size !== suffix || Math.abs(+pg - n) > 2) state.cache.delete(k);
+    if ('@' + size !== suffix || +pg < n - 1 || +pg > n + 2) state.cache.delete(k);
   }
-  fillSlot(state.slots[1], n);      // courante d'abord
-  fillSlot(state.slots[0], n - 1);
+  fillSlot(state.slots[1], n);
   fillSlot(state.slots[2], n + 1);
+  fillSlot(state.slots[0], n - 1);
+  if (n + 2 <= state.numPages) renderPage(n + 2).catch(() => {});   // préparée à l'avance
   els.pageInfo.textContent = `${n} / ${state.numPages}`;
   rememberPage();
 }
@@ -283,20 +316,22 @@ function rememberPage() {
 }
 
 /* ---------- Changement de page avec animation ---------- */
-let animating = false;
+let finishAnim = null;     // si une animation est en cours : fonction pour la terminer tout de suite
 
 function setStrip(px, animate) {
   els.strip.classList.toggle('anim', !!animate);
-  els.strip.style.transform = `translateX(${px}px)`;
+  els.strip.style.transform = `translate3d(${px}px,0,0)`;
 }
 
 function goTo(delta) {
-  if (!state.pdf || animating) return;
+  if (!state.pdf) return;
+  if (finishAnim) finishAnim();          // on enchaîne sans attendre la fin de l'animation
   const target = state.page + delta;
   if (target < 1 || target > state.numPages) { setStrip(0, true); return; }
-  animating = true;
   setStrip(-delta * (state.viewW + GAP), true);
   const done = () => {
+    if (finishAnim !== done) return;
+    finishAnim = null;
     els.strip.removeEventListener('transitionend', done);
     clearTimeout(fallback);
     // On fait tourner les emplacements au lieu de tout redessiner
@@ -306,10 +341,10 @@ function goTo(delta) {
     setStrip(0, false);
     state.page = target;
     showPage();
-    animating = false;
     if (document.body.classList.contains('immersive')) toast(`${state.page} / ${state.numPages}`);
   };
-  const fallback = setTimeout(done, 400);
+  finishAnim = done;
+  const fallback = setTimeout(done, 350);
   els.strip.addEventListener('transitionend', done);
 }
 
@@ -338,20 +373,30 @@ els.viewer.addEventListener('pointerdown', (e) => {
     gesture = null;
     return;
   }
-  if (animating) return;
   try { els.viewer.setPointerCapture(e.pointerId); } catch (_) {}
   gesture = { id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: performance.now(), dragging: false, dx: 0 };
 });
 
+let rafPending = false;
 els.viewer.addEventListener('pointermove', (e) => {
   const g = gesture;
   if (!g || e.pointerId !== g.id) return;
   const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
-  if (!g.dragging && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) g.dragging = true;
+  if (!g.dragging && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
+    g.dragging = true;
+    if (finishAnim) finishAnim();
+  }
   if (g.dragging) {
     const atEdge = (dx > 0 && state.page === 1) || (dx < 0 && state.page === state.numPages);
     g.dx = atEdge ? dx * 0.3 : dx;      // effet "élastique" en début/fin de partition
-    setStrip(g.dx, false);
+    // vitesse du doigt, pour reconnaître un petit coup rapide
+    const now = performance.now();
+    g.vx = (e.clientX - (g.lastX ?? g.x0)) / Math.max(1, now - (g.lastT ?? g.t0));
+    g.lastX = e.clientX; g.lastT = now;
+    if (!rafPending) {                  // une seule mise à jour par image affichée
+      rafPending = true;
+      requestAnimationFrame(() => { rafPending = false; if (gesture && gesture.dragging) setStrip(gesture.dx, false); });
+    }
   }
 });
 
@@ -364,8 +409,9 @@ function endPointer(e) {
 
   const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
   if (g.dragging) {
-    if (g.dx <= -SWIPE_MIN) goTo(+1);
-    else if (g.dx >= SWIPE_MIN) goTo(-1);
+    const flick = Math.abs(g.vx || 0) > 0.5 && Math.abs(g.dx) > 20;   // petit coup rapide
+    if (g.dx <= -SWIPE_MIN || (flick && g.vx < 0)) goTo(+1);
+    else if (g.dx >= SWIPE_MIN || (flick && g.vx > 0)) goTo(-1);
     else setStrip(0, true);
     return;
   }
@@ -430,7 +476,12 @@ function toast(msg, ms = 900) {
 /* ---------- Taille d'écran / rotation ---------- */
 new ResizeObserver(() => {
   if (!state.pdf) return;
-  if (measure()) { setStrip(0, false); showPage(); }
+  if (measure()) {
+    if (finishAnim) finishAnim();
+    setStrip(0, false);
+    state.slots.forEach((sl) => { delete sl.dataset.page; });
+    showPage();
+  }
 }).observe(els.viewer);
 
 /* ---------- Garder l'écran allumé pendant la lecture ---------- */
@@ -471,4 +522,31 @@ if ('serviceWorker' in navigator) {
   });
 }
 
+/* =====================================================================
+   PDF reçus de l'extérieur
+   ===================================================================== */
+// « Ouvrir avec → Lutrin » (si Chrome le permet sur cet appareil)
+if ('launchQueue' in window) {
+  window.launchQueue.setConsumer(async (params) => {
+    const handle = params.files && params.files[0];
+    if (handle) openFile(await handle.getFile());
+  });
+}
+
+// « Partager → Lutrin » : le service worker a mis le fichier de côté
+async function openSharedFile() {
+  if (!new URLSearchParams(location.search).has('partage')) return;
+  history.replaceState(null, '', location.pathname);
+  try {
+    const inbox = await caches.open('lutrin-inbox');
+    const res = await inbox.match('./inbox.pdf');
+    if (!res) return;
+    const name = decodeURIComponent(res.headers.get('X-Name') || 'partition.pdf');
+    const blob = await res.blob();
+    await inbox.delete('./inbox.pdf');
+    openFile(new File([blob], name, { type: 'application/pdf' }));
+  } catch (e) { console.warn(e); }
+}
+
 refreshLibrary();
+openSharedFile();
