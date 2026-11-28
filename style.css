@@ -140,3 +140,12 @@ body.immersive .slot canvas { box-shadow: none; }
   content: "Chargement…"; position: absolute; inset: 0;
   display: grid; place-items: center; color: var(--muted);
 }
+
+/* Bouton pour quitter le plein écran */
+#btnExitFull {
+  position: absolute; top: 14px; right: 14px; z-index: 5;
+  background: rgba(28,28,30,.75); color: #fff;
+  opacity: 0; pointer-events: none; transition: opacity .25s;
+}
+#btnExitFull.show { opacity: 1; pointer-events: auto; }
+body:not(.immersive) #btnExitFull { display: none; }

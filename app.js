@@ -3,7 +3,7 @@
 
 import * as pdfjsLib from './lib/pdf.min.mjs';
 
-const APP_VERSION = '3';
+const APP_VERSION = '4';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -15,7 +15,7 @@ const els = {
   docTitle: $('docTitle'), pageInfo: $('pageInfo'),
   viewer: $('viewer'), strip: $('strip'), toast: $('toast'),
   btnSlider: $('btnSlider'), navbar: $('navbar'), pageSlider: $('pageSlider'),
-  navNum: $('navNum'), navTotal: $('navTotal'),
+  navNum: $('navNum'), navTotal: $('navTotal'), btnExitFull: $('btnExitFull'),
   updateBanner: $('updateBanner'), version: $('version'),
 };
 els.version.textContent = 'version ' + APP_VERSION;
@@ -489,10 +489,25 @@ function goToPage(n) {
    - zoomé : glisser déplace la page ; arrivé au bord, un nouveau glissement tourne la page
    - pincer à deux doigts : zoom
    - toucher le bord gauche / droit : page précédente / suivante
-   - double toucher au centre : plein écran (ou retour à la page entière si zoomé) */
+   - double toucher au centre : retour à la page entière si zoomé,
+     sinon zoom au niveau précédent à l'endroit touché
+   - toucher simple au centre en plein écran : bouton pour en sortir     */
 const EDGE = 0.25;           // 25 % de largeur de chaque côté
-const SWIPE_MIN = 50;        // px
-const DOUBLE_TAP_MS = 320;
+const DOUBLE_TAP_MS = 300;
+// Distance à parcourir pour tourner la page (volontairement assez grande,
+// pour ne pas tourner la page sans le vouloir)
+const swipeMin = () => Math.max(90, state.viewW * 0.15);        // page entière
+const panTurnMin = () => Math.max(150, state.viewW * 0.25);     // zoomé, au bord de la page
+
+// Dernier niveau de zoom utilisé, pour le double toucher
+let lastZoom = 2;
+try { lastZoom = Math.min(ZMAX, Math.max(1.2, parseFloat(localStorage.getItem('lutrin.zoom')) || 2)); } catch (_) {}
+function rememberZoom() {
+  if (view.z > 1.05) {
+    lastZoom = view.z;
+    try { localStorage.setItem('lutrin.zoom', String(lastZoom)); } catch (_) {}
+  }
+}
 
 const pointers = new Map();  // doigts posés : id -> {x, y}
 let gesture = null;          // geste à un doigt
@@ -586,7 +601,7 @@ function endPointer(e) {
   if (pinch) {
     if (pointers.size < 2) {
       pinch = null;
-      if (view.z < 1.05) resetZoom(true); else applyAll();
+      if (view.z < 1.05) resetZoom(true); else { rememberZoom(); applyAll(); }
     }
     return;
   }
@@ -598,9 +613,11 @@ function endPointer(e) {
   if (e.type === 'pointercancel') { if (g.dx) setStrip(0, true); return; }
 
   if (g.mode) {
-    const flick = Math.abs(g.vx) > 0.5 && Math.abs(g.dx) > 20;
-    if (g.dx <= -SWIPE_MIN || (flick && g.vx < 0 && g.dx < 0)) goTo(+1);
-    else if (g.dx >= SWIPE_MIN || (flick && g.vx > 0 && g.dx > 0)) goTo(-1);
+    // Page entière : un coup rapide suffit. Zoomé : il faut tirer franchement au-delà du bord.
+    const min = g.mode === 'pan' ? panTurnMin() : swipeMin();
+    const flick = g.mode === 'turn' && Math.abs(g.vx) > 0.8 && Math.abs(g.dx) > 50;
+    if (g.dx <= -min || (flick && g.vx < 0 && g.dx < 0)) goTo(+1);
+    else if (g.dx >= min || (flick && g.vx > 0 && g.dx > 0)) goTo(-1);
     else if (g.dx) setStrip(0, true);
     return;
   }
@@ -617,13 +634,24 @@ function endPointer(e) {
   const now = performance.now();
   if (now - lastCenterTap.t < DOUBLE_TAP_MS &&
       Math.hypot(e.clientX - lastCenterTap.x, e.clientY - lastCenterTap.y) < 60) {
+    // Double toucher
     lastCenterTap.t = 0;
-    if (view.z > 1.01) resetZoom(true);
-    else setImmersive(!document.body.classList.contains('immersive'));
+    clearTimeout(singleTapTimer);
+    if (view.z > 1.01) { rememberZoom(); resetZoom(true); }
+    else {
+      const size = canvasSize(state.slots[1]);
+      if (size) setView(clampView(zoomAround(view, lastZoom, p.x, p.y), size), true);
+    }
   } else {
     lastCenterTap = { t: now, x: e.clientX, y: e.clientY };
+    // Toucher simple (si aucun second toucher ne suit)
+    clearTimeout(singleTapTimer);
+    singleTapTimer = setTimeout(() => {
+      if (document.body.classList.contains('immersive')) showExitButton();
+    }, DOUBLE_TAP_MS);
   }
 }
+let singleTapTimer = 0;
 els.viewer.addEventListener('pointerup', endPointer);
 els.viewer.addEventListener('pointercancel', endPointer);
 
@@ -633,7 +661,7 @@ els.viewer.addEventListener('wheel', (e) => {
   e.preventDefault();
   const p = viewerPoint(e.clientX, e.clientY);
   const z = Math.min(ZMAX, Math.max(1, view.z * Math.exp(-e.deltaY * 0.002)));
-  if (z === 1) resetZoom(); else setView(zoomAround(view, z, p.x, p.y));
+  if (z === 1) resetZoom(); else { setView(zoomAround(view, z, p.x, p.y)); rememberZoom(); }
 }, { passive: false });
 
 /* ---------- Curseur de navigation ---------- */
@@ -684,9 +712,19 @@ function setImmersive(on) {
       document.exitFullscreen().catch(() => {});
     }
   } catch (_) { /* plein écran non disponible : on masque quand même les barres */ }
-  if (on) toast('Double-toucher pour réafficher les menus', 1800);
+  if (on) toast('Pour quitter le plein écran : touchez le centre de la page', 2500);
+  else els.btnExitFull.classList.remove('show');
 }
 els.btnFull.onclick = () => setImmersive(true);
+
+// Petit bouton discret pour quitter le plein écran, visible 3 secondes
+let exitTimer = 0;
+function showExitButton() {
+  els.btnExitFull.classList.add('show');
+  clearTimeout(exitTimer);
+  exitTimer = setTimeout(() => els.btnExitFull.classList.remove('show'), 3000);
+}
+els.btnExitFull.onclick = () => setImmersive(false);
 
 // Si Android quitte le plein écran (geste retour), on réaffiche les menus
 document.addEventListener('fullscreenchange', () => {
