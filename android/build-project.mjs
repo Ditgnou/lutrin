@@ -18,7 +18,7 @@ Object.assign(twa, {
   signingKey: { path: '../lutrin.keystore', alias: 'lutrin' },
   enableNotifications: false,
   fallbackType: 'customtabs',
-  enableSiteSettingsShortcut: false,
+  enableSiteSettingsShortcut: true,   // requis : la bibliothèque Google plante sans ce raccourci
   orientation: 'default',
   minSdkVersion: 24,              // Android 7 minimum (exigé par la bibliothèque Google)
 });
