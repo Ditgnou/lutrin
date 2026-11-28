@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "io.github.ditgnou.lutrin",
+    "sha256_cert_fingerprints": ["DB:3E:C5:7C:28:86:33:1C:72:50:EA:8E:27:27:C4:82:56:0A:39:B9:12:E3:F9:19:FD:B6:2E:7A:05:59:A7:5F"]
+  }
+}]
