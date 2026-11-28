@@ -46,6 +46,9 @@
         <svg viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19z"/><path d="M14 6l4 4"/></svg>
         <span id="penDot"></span>
       </button>
+      <button id="btnExport" class="icon" aria-label="Enregistrer ou partager une copie annotée">
+        <svg viewBox="0 0 24 24"><path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 13v7h14v-7"/></svg>
+      </button>
       <button id="btnSpread" class="icon" aria-label="Affichage 1 ou 2 pages">
         <svg viewBox="0 0 24 24"><path d="M3 5h8v14H3zM13 5h8v14h-8z"/></svg>
       </button>
@@ -86,11 +89,32 @@
     <button id="btnUndoFloat" class="icon" aria-label="Annuler le dernier trait">
       <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
     </button>
+    <div id="selBar" hidden>
+      <span id="selCount"></span>
+      <button id="selDelete">Supprimer</button>
+      <button id="selClose" class="icon" aria-label="Désélectionner"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
     <div id="toast"></div>
     <button id="btnExitFull" class="icon" aria-label="Quitter le plein écran">
       <svg viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>
     </button>
   </section>
+
+  <div id="exportDialog" hidden>
+    <div class="box">
+      <h3 id="exportTitle">Enregistrer une copie annotée</h3>
+      <label class="field">Nom du fichier
+        <span class="name-row"><input id="exportName" type="text" autocomplete="off" spellcheck="false"><span>.pdf</span></span>
+      </label>
+      <p id="exportStatus" class="status"></p>
+      <p class="dir">Dossier : <strong id="exportDir"></strong> <button id="exportChangeDir" class="link">Changer</button></p>
+      <div class="buttons">
+        <button id="exportCancel" class="subtle-btn">Annuler</button>
+        <button id="exportShare">Partager…</button>
+        <button id="exportSave" class="primary-btn">Enregistrer</button>
+      </div>
+    </div>
+  </div>
 
   <div id="dialog" hidden>
     <div class="box">

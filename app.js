@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '13';
+const APP_VERSION = '14';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -22,6 +22,10 @@ const els = {
   annotPanel: $('annotPanel'), annotColors: $('annotColors'), annotWidth: $('annotWidth'), annotWidthLabel: $('annotWidthLabel'),
   annotOpacity: $('annotOpacity'), opacityRow: $('opacityRow'), annotPreview: $('annotPreview'),
   annotFh: $('annotFh'), fhRow: $('fhRow'), annotTemp: $('annotTemp'),
+  selBar: $('selBar'), selCount: $('selCount'), selDelete: $('selDelete'), selClose: $('selClose'),
+  btnExport: $('btnExport'), exportDialog: $('exportDialog'), exportTitle: $('exportTitle'), exportName: $('exportName'),
+  exportStatus: $('exportStatus'), exportDir: $('exportDir'), exportChangeDir: $('exportChangeDir'),
+  exportSave: $('exportSave'), exportShare: $('exportShare'), exportCancel: $('exportCancel'),
   dialog: $('dialog'), dialogTitle: $('dialogTitle'), dialogText: $('dialogText'), dialogButtons: $('dialogButtons'),
   updateBanner: $('updateBanner'), version: $('version'),
 };
@@ -35,7 +39,7 @@ const db = {
   _p: null,
   open() {
     if (!this._p) this._p = new Promise((resolve, reject) => {
-      const req = indexedDB.open('lutrin', 2);
+      const req = indexedDB.open('lutrin', 3);
       req.onupgradeneeded = (e) => {
         const d = req.result;
         if (e.oldVersion < 1) {
@@ -43,6 +47,7 @@ const db = {
           d.createObjectStore('meta', { keyPath: 'id' }); // id -> infos
         }
         if (e.oldVersion < 2) d.createObjectStore('annots');  // id -> annotations
+        if (e.oldVersion < 3) d.createObjectStore('kv');      // réglages (dossier d'enregistrement…)
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -430,6 +435,7 @@ function showPage() {
   if (u + 2 < state.units.length) renderUnit(u + 2).catch(() => {});   // préparée à l'avance
   applyAll();
   updateNav();
+  if (sel && !state.units[u].includes(sel.n)) clearSelection();
   els.pageInfo.textContent = `${unitLabel(u)} / ${state.numPages}`;
   rememberPage();
 }
@@ -1045,6 +1051,7 @@ function saveToolSettings() {
 /* ---------- Chargement / sauvegarde ---------- */
 async function annotLoad(docId) {
   annotFlush();
+  sel = null; els.selBar.hidden = true;
   annot.docId = docId;
   annot.hist = { undo: [], redo: [] };
   annot.tmp = {}; annot.tmpHist = { undo: [], redo: [] };
@@ -1123,6 +1130,7 @@ function hasTemp() { return Object.values(annot.tmp).some((l) => l.length); }
 
 function drawPageGroup(g, n) {
   g.replaceChildren(...(annot.strokes[n] || []).map((s) => strokeEl(s)), ...(annot.tmp[n] || []).map((s) => strokeEl(s)));
+  if (sel && sel.n === n) g.append(selectionRect());
 }
 // Calque d'annotations posé sur l'image d'une vue (1 ou 2 pages)
 function makeLayer(c) {
@@ -1180,8 +1188,9 @@ function penDown(e) {
   const hit = hitTest(e.clientX, e.clientY);
   if (!hit) return;
   const tool = (e.buttons & 32) || e.button === 5 ? 'eraser' : annot.tool;   // bouton gomme du stylet
-  drawing = { id: e.pointerId, tool, n: hit.n, last: hit, changes: new Map(), temp: annot.temp };
-  if (tool === 'eraser') { eraseSegment(hit, hit); return; }
+  drawing = { id: e.pointerId, tool, n: hit.n, last: hit, changes: new Map(), temp: annot.temp,
+    t0: performance.now(), ts: Date.now(), scale: hit.s * view.z };
+  if (tool === 'eraser') { clearSelection(); eraseSegment(hit, hit); return; }
   const st = annot.settings[tool];
   drawing.stroke = { t: tool, c: st.color, w: st.width, o: st.opacity, p: [hit.x, hit.y] };
   if (tool === 'pen' && st.fh) drawing.stroke.q = [e.pressure || 0.5];
@@ -1223,6 +1232,18 @@ function penUp(e) {
     return;
   }
   const s = d.stroke;
+  // Petit toucher du stylet : sélection d'une annotation (ou un simple point s'il n'y a rien dessous)
+  const ext = Math.max(...[0, 2].map((o) => { const v = s.p.filter((_, i) => i % 2 === o / 2); return Math.max(...v) - Math.min(...v); }));
+  if (ext * d.scale < 6 && performance.now() - d.t0 < 350) {
+    const hitS = strokeAt(d.temp, d.n, s.p[0], s.p[1], 12 / d.scale);
+    if (hitS || sel) {
+      if (d.el) d.el.remove();
+      if (hitS) selectAt(d.temp, d.n, hitS); else clearSelection();
+      return;
+    }
+  }
+  clearSelection();
+  s.ts = d.ts;
   const dense = densify(s.p, s.q, 1);
   s.p = dense.p.map((v) => Math.round(v * 20) / 20);
   if (s.q) {
@@ -1290,6 +1311,96 @@ function eraseSegment(a, b) {
   refreshPage(n);
 }
 
+
+/* ---------- Sélection d'un bloc d'écriture (toucher du stylet) ---------- */
+let sel = null;    // { n: page, temp, set: Set(traits) }
+
+function strokeBox(s) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < s.p.length; i += 2) {
+    x0 = Math.min(x0, s.p[i]); x1 = Math.max(x1, s.p[i]);
+    y0 = Math.min(y0, s.p[i + 1]); y1 = Math.max(y1, s.p[i + 1]);
+  }
+  const m = s.w / 2;
+  return { x0: x0 - m, y0: y0 - m, x1: x1 + m, y1: y1 + m };
+}
+const boxGap = (a, b) => Math.max(0, a.x0 - b.x1, b.x0 - a.x1, a.y0 - b.y1, b.y0 - a.y1);
+
+// Trait touché (le plus récent en premier), dans la couche active
+function strokeAt(temp, n, x, y, tol) {
+  const list = storeOf(temp)[n] || [];
+  for (let k = list.length - 1; k >= 0; k--) {
+    const s = list[k], reach = s.w / 2 + tol;
+    for (let i = 0; i < s.p.length; i += 2) {
+      const ax = s.p[i], ay = s.p[i + 1], bx = s.p[i + 2] ?? ax, by = s.p[i + 3] ?? ay;
+      if (distToSegment(x, y, ax, ay, bx, by) <= reach) return s;
+    }
+  }
+  return null;
+}
+
+// Bloc : traits écrits à la suite (moins de 2,5 s d'écart) et proches les uns des autres
+function blockOf(temp, n, s) {
+  const list = storeOf(temp)[n] || [];
+  const k = list.indexOf(s);
+  const block = [s];
+  if (s.ts == null) return block;
+  let box = strokeBox(s);
+  const near = (a, b) => a.ts != null && b.ts != null && Math.abs(a.ts - b.ts) < 2500;
+  for (let i = k - 1; i >= 0 && near(list[i], list[i + 1]) && boxGap(strokeBox(list[i]), box) < 40; i--) {
+    block.push(list[i]); box = union(box, strokeBox(list[i]));
+  }
+  for (let i = k + 1; i < list.length && near(list[i - 1], list[i]) && boxGap(strokeBox(list[i]), box) < 40; i++) {
+    block.push(list[i]); box = union(box, strokeBox(list[i]));
+  }
+  return block;
+}
+const union = (a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) });
+
+function selectAt(temp, n, s) {
+  const prev = sel;
+  if (prev && prev.n === n && prev.temp === temp && prev.set.has(s) && prev.set.size > 1) sel = { n, temp, set: new Set([s]) };   // second toucher : ce trait seul
+  else sel = { n, temp, set: new Set(blockOf(temp, n, s)) };
+  if (prev && prev.n !== n) refreshPage(prev.n);
+  refreshPage(n);
+  els.selCount.textContent = sel.set.size === 1 ? '1 trait sélectionné' : `${sel.set.size} traits sélectionnés`;
+  els.selBar.hidden = false;
+}
+function clearSelection() {
+  if (!sel) return;
+  const n = sel.n;
+  sel = null;
+  els.selBar.hidden = true;
+  refreshPage(n);
+}
+function selectionRect() {
+  let box = null;
+  for (const s of sel.set) box = box ? union(box, strokeBox(s)) : strokeBox(s);
+  const r = document.createElementNS(SVGNS, 'rect');
+  const pad = 3;
+  r.setAttribute('x', box.x0 - pad); r.setAttribute('y', box.y0 - pad);
+  r.setAttribute('width', box.x1 - box.x0 + 2 * pad); r.setAttribute('height', box.y1 - box.y0 + 2 * pad);
+  r.setAttribute('class', 'sel');
+  r.setAttribute('vector-effect', 'non-scaling-stroke');
+  return r;
+}
+function deleteSelection() {
+  if (!sel) return;
+  const { n, temp, set } = sel;
+  const st = storeOf(temp), before = st[n] || [];
+  const after = before.filter((s) => !set.has(s));
+  sel = null; els.selBar.hidden = true;
+  st[n] = after;
+  refreshPage(n);
+  pushUndo({ temp, changes: [{ n, before, after }] });
+}
+els.selDelete.onclick = deleteSelection;
+els.selClose.onclick = clearSelection;
+document.addEventListener('keydown', (e) => {
+  if (sel && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); deleteSelection(); }
+  else if (sel && e.key === 'Escape') clearSelection();
+});
+
 /* ---------- Annuler / rétablir ----------
    Une entrée : { temp, changes: [{ n: page, before: [traits], after: [traits] }] }
    En mode temporaire, annuler ne concerne que les traits temporaires. */
@@ -1302,6 +1413,7 @@ function pushUndo(entry) {
   updateUndoButtons();
 }
 function applyChanges(entry, which) {
+  clearSelection();
   const st = storeOf(entry.temp);
   for (const ch of entry.changes) { st[ch.n] = ch[which]; refreshPage(ch.n); }
   if (!entry.temp) { annot.dirty = true; annotSaveSoon(); }
@@ -1335,6 +1447,7 @@ function updateUndoButtons() {
 
 /* ---------- Mode temporaire ---------- */
 function setTempMode(on) {
+  clearSelection();
   annot.temp = on;
   document.body.classList.toggle('temp-mode', on);
   els.annotTemp.checked = on;
@@ -1483,6 +1596,280 @@ els.annotOpacity.addEventListener('input', () => {
 });
 updatePenButton();
 updateUndoButtons();
+
+/* =====================================================================
+   Export : copie du PDF avec les annotations intégrées (pdf-lib)
+   ===================================================================== */
+let pdfLibPromise = null;
+const loadPdfLib = () => (pdfLibPromise ||= import('./lib/pdf-lib.esm.min.js'));
+
+function hexToRgb(PDFLib, hex) {
+  const v = parseInt(hex.slice(1), 16);
+  return PDFLib.rgb(((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255);
+}
+
+// Construit le PDF annoté pour les pages demandées (numéros 1..N, dans l'ordre)
+async function buildAnnotatedPdf(pages) {
+  const PDFLib = await loadPdfLib();
+  const blob = await db.get('files', state.meta.id);
+  const src = await PDFLib.PDFDocument.load(await blob.arrayBuffer(), { ignoreEncryption: true });
+  const all = pages.length === state.numPages && pages.every((n, i) => n === i + 1);
+  let out, outPages;
+  if (all) { out = src; outPages = src.getPages(); }
+  else {
+    out = await PDFLib.PDFDocument.create();
+    outPages = await out.copyPages(src, pages.map((n) => n - 1));
+    outPages.forEach((pg) => out.addPage(pg));
+  }
+  for (let i = 0; i < pages.length; i++) {
+    const n = pages[i];
+    const strokes = [...(annot.strokes[n] || []), ...(annot.tmp[n] || [])];   // ce qui est affiché
+    if (!strokes.length) continue;
+    const vp = (await state.pdf.getPage(n)).getViewport({ scale: 1 });
+    const page = outPages[i];
+    // Isole le contenu d'origine (q … Q) pour que nos traits ne soient pas décalés
+    page.node.normalize();
+    const start = out.context.register(out.context.contentStream([PDFLib.pushGraphicsState()]));
+    const end = out.context.register(out.context.contentStream([PDFLib.popGraphicsState()]));
+    page.node.wrapContentStreams(start, end);
+    for (const s of strokes) drawStrokeOnPdf(PDFLib, page, vp, s);
+  }
+  return out.save();
+}
+
+// Coordonnées de l'écran (page à l'échelle 1) -> coordonnées PDF (tient compte de la rotation)
+function toSvgPdf(vp, x, y) {
+  const [px, py] = vp.convertToPdfPoint(x, y);
+  return `${fmt(px)} ${fmt(-py)}`;     // drawSvgPath inverse l'axe vertical
+}
+function drawStrokeOnPdf(PDFLib, page, vp, s) {
+  const color = hexToRgb(PDFLib, s.c);
+  const blendMode = s.t === 'hl' ? PDFLib.BlendMode.Multiply : undefined;
+  if (s.q) {                                     // trait manuscrit : contour rempli
+    const pts = freehandOutline(s, true);
+    if (pts.length < 3) return;
+    let d = `M${toSvgPdf(vp, pts[0][0], pts[0][1])}`;
+    for (let i = 1; i < pts.length; i++) d += ` L${toSvgPdf(vp, pts[i][0], pts[i][1])}`;
+    page.drawSvgPath(d + ' Z', { x: 0, y: 0, color, opacity: s.o, borderWidth: 0, blendMode });
+  } else {
+    let d = `M${toSvgPdf(vp, s.p[0], s.p[1])}`;
+    for (let i = 2; i < s.p.length; i += 2) d += ` L${toSvgPdf(vp, s.p[i], s.p[i + 1])}`;
+    page.drawSvgPath(d, {
+      x: 0, y: 0, borderColor: color, borderWidth: s.w, borderOpacity: s.o,
+      borderLineCap: PDFLib.LineCapStyle.Round, blendMode,
+    });
+  }
+}
+
+/* ---------- Titre de la partition : texte du PDF, sinon reconnaissance (OCR) ---------- */
+const cleanTitle = (t) => t.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/[^\p{L}\p{N}\s'’\-,.!&()]/gu, ' ')
+  .replace(/\s+/g, ' ').replace(/^[\s.,\-]+|[\s.,\-]+$/g, '').slice(0, 80);
+const NUMBER_RE = /^(?:n[°o.]?\s*)?(\d{1,4})\s*[.)\-]?$/i;
+
+// Choisit parmi des lignes { text, size } : le titre (texte le plus gros), sinon un numéro
+function pickTitle(lines) {
+  let title = null, number = null;
+  for (const l of lines.sort((a, b) => b.size - a.size)) {
+    const t = l.text.trim();
+    const num = t.match(NUMBER_RE);
+    if (num) { if (!number) number = num[1]; continue; }
+    const letters = (t.match(/\p{L}/gu) || []).length;
+    if (letters >= 3 && letters / t.replace(/\s/g, '').length > 0.6) {
+      if (!title) title = cleanTitle(t.replace(/^(?:n[°o.]?\s*)?\d{1,4}\s*[.)\-]?\s*(?=\p{L})/iu, ''));   // « 12. Ave verum » ou « 12 Ave verum » -> « Ave verum »
+    }
+    if (title) break;
+  }
+  return title || number || null;
+}
+
+async function titleFromText(n) {
+  const page = await state.pdf.getPage(n);
+  const vp = page.getViewport({ scale: 1 });
+  const tc = await page.getTextContent();
+  const rows = [];
+  for (const it of tc.items) {
+    if (!it.str || !it.str.trim()) continue;
+    const size = Math.hypot(it.transform[2], it.transform[3]);
+    const [, y] = vp.convertToViewportPoint(it.transform[4], it.transform[5]);
+    if (y > vp.height * 0.4) continue;                 // titre : en haut de la page
+    let row = rows.find((r) => Math.abs(r.y - y) < size * 0.6 && Math.abs(r.size - size) < size * 0.25);
+    if (!row) rows.push(row = { y, size, parts: [] });
+    row.parts.push([it.transform[4], it.str]);
+  }
+  if (!tc.items.some((it) => it.str && it.str.trim())) return undefined;   // pas de texte : scan
+  return pickTitle(rows.map((r) => ({ size: r.size, text: r.parts.sort((a, b) => a[0] - b[0]).map((p) => p[1]).join(' ') })));
+}
+
+let ocrWorker = null, ocrIdle = 0;
+async function getOcrWorker() {
+  clearTimeout(ocrIdle);
+  if (!ocrWorker) {
+    const { default: Tesseract } = await import('./lib/tesseract/tesseract.esm.min.js');
+    const base = new URL('./lib/tesseract/', location.href).href;
+    ocrWorker = Tesseract.createWorker('fra', 1, {
+      workerPath: base + 'worker.min.js', corePath: base, langPath: base + 'lang',
+      workerBlobURL: false, gzip: true, cacheMethod: 'none',
+    });
+  }
+  const w = await ocrWorker;
+  ocrIdle = setTimeout(() => { w.terminate(); ocrWorker = null; }, 60000);   // libère la mémoire
+  return w;
+}
+
+async function titleFromOcr(n) {
+  const page = await state.pdf.getPage(n);
+  const base = page.getViewport({ scale: 1 });
+  const scale = 1600 / base.width;
+  const vp = page.getViewport({ scale });
+  const c = document.createElement('canvas');
+  c.width = Math.round(vp.width); c.height = Math.round(vp.height * 0.4);    // haut de la page seulement
+  const ctx = c.getContext('2d', { alpha: false });
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  const w = await getOcrWorker();
+  const { data } = await w.recognize(c, {}, { blocks: true, text: false });
+  const lines = [];
+  for (const b of data.blocks || []) for (const p of b.paragraphs) for (const l of p.lines) {
+    const words = l.words.filter((wd) => wd.confidence >= 55);
+    if (!words.length) continue;
+    const hs = words.map((wd) => wd.bbox.y1 - wd.bbox.y0).sort((a, b) => a - b);
+    lines.push({ text: words.map((wd) => wd.text).join(' '), size: hs[Math.floor(hs.length / 2)] });
+  }
+  return pickTitle(lines);
+}
+
+async function detectTitle(n) {
+  try {
+    const t = await titleFromText(n);
+    if (t !== undefined) return t;            // PDF avec du texte (même si aucun titre trouvé)
+    return await titleFromOcr(n);
+  } catch (e) { console.warn('titre', e); return null; }
+}
+
+// Télécharge à l'avance les fichiers de reconnaissance, pour qu'elle marche hors ligne
+function prefetchOcr() {
+  if (!navigator.onLine) return;
+  const simd = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
+  const files = ['tesseract.esm.min.js', 'worker.min.js', 'lang/fra.traineddata.gz',
+    simd ? 'tesseract-core-simd-lstm.wasm.js' : 'tesseract-core-lstm.wasm.js', '../pdf-lib.esm.min.js'];
+  for (const f of files) fetch('./lib/tesseract/' + f).catch(() => {});
+}
+setTimeout(() => (window.requestIdleCallback || setTimeout)(prefetchOcr), 8000);
+
+/* ---------- Enregistrer / partager ---------- */
+const canPickDir = 'showDirectoryPicker' in window;
+
+async function getSaveDir(forcePick) {
+  let dir = forcePick ? null : await db.get('kv', 'saveDir').catch(() => null);
+  if (dir) {
+    let perm = await dir.queryPermission({ mode: 'readwrite' });
+    if (perm !== 'granted') perm = await dir.requestPermission({ mode: 'readwrite' });
+    if (perm !== 'granted') dir = null;
+  }
+  if (!dir) {
+    dir = await window.showDirectoryPicker({ id: 'lutrin-export', mode: 'readwrite' });
+    await db.put('kv', dir, 'saveDir');
+  }
+  return dir;
+}
+async function showSaveDirName() {
+  if (!canPickDir) { els.exportDir.textContent = 'Téléchargements'; els.exportChangeDir.hidden = true; return; }
+  const dir = await db.get('kv', 'saveDir').catch(() => null);
+  els.exportDir.textContent = dir ? dir.name : 'à choisir au premier enregistrement';
+}
+
+const pdfName = () => {
+  const base = cleanTitle(els.exportName.value) || 'partition';
+  return base.replace(/\.pdf$/i, '') + '.pdf';
+};
+
+let exportJob = null;   // { pages }
+async function openExport(pages, defaultName) {
+  closePanels();
+  exportJob = { pages, typed: false };
+  els.exportTitle.textContent = pages.length === state.numPages ? 'Enregistrer une copie annotée' : `Enregistrer ${pages.length} page${pages.length > 1 ? 's' : ''}`;
+  els.exportName.value = defaultName;
+  els.exportStatus.textContent = 'Recherche du titre sur la première page…';
+  els.exportDialog.hidden = false;
+  showSaveDirName();
+  const job = exportJob;
+  const title = await detectTitle(pages[0]);
+  if (exportJob !== job) return;
+  if (title && !job.typed) els.exportName.value = title;
+  els.exportStatus.textContent = title ? 'Nom proposé d\'après la première page. Vous pouvez le modifier.'
+    : 'Aucun titre trouvé : nom du fichier d\'origine. Vous pouvez le modifier.';
+}
+els.exportName.addEventListener('input', () => { if (exportJob) exportJob.typed = true; });
+els.exportCancel.onclick = () => { exportJob = null; els.exportDialog.hidden = true; };
+els.exportChangeDir.onclick = async () => {
+  try { await getSaveDir(true); showSaveDirName(); } catch (_) { /* choix annulé */ }
+};
+
+async function exportFile() {
+  els.exportStatus.textContent = 'Préparation du PDF…';
+  const bytes = await buildAnnotatedPdf(exportJob.pages);
+  return new File([bytes], pdfName(), { type: 'application/pdf' });
+}
+
+els.exportSave.onclick = async () => {
+  const job = exportJob;
+  if (!job) return;
+  try {
+    if (!canPickDir) {                        // pas d'accès aux dossiers : téléchargement simple
+      const file = await exportFile();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      els.exportDialog.hidden = true; toast('Enregistré dans Téléchargements', 2500);
+      return;
+    }
+    const dir = await getSaveDir(false);      // avant tout calcul : le toucher autorise le choix du dossier
+    const name = pdfName();
+    let exists = false;
+    try { await dir.getFileHandle(name); exists = true; } catch (_) {}
+    if (exists) {
+      els.exportDialog.hidden = true;
+      const r = await ask('Fichier existant', `« ${name} » existe déjà dans « ${dir.name} ». Le remplacer ?`,
+        [{ label: 'Annuler', value: 'no', subtle: true }, { label: 'Remplacer', value: 'yes', primary: true }]);
+      if (r !== 'yes') { els.exportDialog.hidden = false; return; }
+      els.exportDialog.hidden = false;
+    }
+    const file = await exportFile();
+    const fh = await dir.getFileHandle(name, { create: true });
+    const wr = await fh.createWritable();
+    await wr.write(file); await wr.close();
+    exportJob = null; els.exportDialog.hidden = true;
+    toast(`Enregistré dans « ${dir.name} »`, 2500);
+  } catch (e) {
+    if (e && e.name === 'AbortError') { els.exportStatus.textContent = 'Choix du dossier annulé.'; return; }
+    console.error(e);
+    els.exportStatus.textContent = 'Échec de l\'enregistrement : ' + (e.message || e);
+  }
+};
+
+els.exportShare.onclick = async () => {
+  if (!exportJob) return;
+  try {
+    const file = await exportFile();
+    if (!navigator.canShare || !navigator.canShare({ files: [file] })) {
+      els.exportStatus.textContent = 'Le partage n\'est pas disponible sur cet appareil.'; return;
+    }
+    await navigator.share({ files: [file], title: file.name });
+    exportJob = null; els.exportDialog.hidden = true;
+  } catch (e) {
+    if (e && e.name === 'AbortError') { els.exportStatus.textContent = ''; return; }
+    console.error(e);
+    els.exportStatus.textContent = 'Échec du partage : ' + (e.message || e);
+  }
+};
+
+// Accès pour les tests automatiques
+window.__lutrin = { buildAnnotatedPdf, detectTitle };
+
+els.btnExport.onclick = () => {
+  if (!state.pdf) return;
+  openExport(Array.from({ length: state.numPages }, (_, i) => i + 1), state.meta.name.replace(/\.pdf$/i, ''));
+};
 
 /* =====================================================================
    PDF reçus de l'extérieur
