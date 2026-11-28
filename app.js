@@ -1,9 +1,9 @@
 // Lutrin — lecteur de partitions PDF
-// Lecture page par page, plein écran, zoom, curseur de navigation.
+// Lecture page par page, plein écran, zoom, curseur, 2 pages, annotations au stylet.
 
 import * as pdfjsLib from './lib/pdf.min.mjs';
 
-const APP_VERSION = '8';
+const APP_VERSION = '9';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -17,6 +17,9 @@ const els = {
   btnSlider: $('btnSlider'), navbar: $('navbar'), pageSlider: $('pageSlider'),
   navNum: $('navNum'), navTotal: $('navTotal'), btnExitFull: $('btnExitFull'),
   btnSpread: $('btnSpread'), spreadMenu: $('spreadMenu'),
+  btnUndo: $('btnUndo'), btnRedo: $('btnRedo'), btnUndoFloat: $('btnUndoFloat'), btnPen: $('btnPen'), penDot: $('penDot'),
+  annotPanel: $('annotPanel'), annotColors: $('annotColors'), annotWidth: $('annotWidth'), annotWidthLabel: $('annotWidthLabel'),
+  annotOpacity: $('annotOpacity'), opacityRow: $('opacityRow'), annotPreview: $('annotPreview'),
   updateBanner: $('updateBanner'), version: $('version'),
 };
 els.version.textContent = 'version ' + APP_VERSION;
@@ -29,11 +32,14 @@ const db = {
   _p: null,
   open() {
     if (!this._p) this._p = new Promise((resolve, reject) => {
-      const req = indexedDB.open('lutrin', 1);
-      req.onupgradeneeded = () => {
+      const req = indexedDB.open('lutrin', 2);
+      req.onupgradeneeded = (e) => {
         const d = req.result;
-        d.createObjectStore('files');                 // id -> Blob du PDF
-        d.createObjectStore('meta', { keyPath: 'id' }); // id -> infos
+        if (e.oldVersion < 1) {
+          d.createObjectStore('files');                 // id -> Blob du PDF
+          d.createObjectStore('meta', { keyPath: 'id' }); // id -> infos
+        }
+        if (e.oldVersion < 2) d.createObjectStore('annots');  // id -> annotations
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -85,8 +91,8 @@ async function refreshLibrary() {
     const del = document.createElement('button');
     del.className = 'del'; del.textContent = '×'; del.setAttribute('aria-label', 'Retirer de la liste');
     del.onclick = async () => {
-      if (!confirm(`Retirer « ${m.name} » de la liste ?\n(Le fichier original n'est pas supprimé.)`)) return;
-      await db.del('meta', m.id); await db.del('files', m.id);
+      if (!confirm(`Retirer « ${m.name} » de la liste ?\nSes annotations enregistrées dans l'app seront aussi supprimées.\n(Le fichier PDF original n'est pas supprimé.)`)) return;
+      await db.del('meta', m.id); await db.del('files', m.id); await db.del('annots', m.id);
       refreshLibrary();
     };
     li.append(open, del);
@@ -189,6 +195,8 @@ async function openDocument(meta, buf) {
   state.meta = meta;
   state.numPages = pdf.numPages;
   if (meta.numPages !== pdf.numPages) { meta.numPages = pdf.numPages; db.put('meta', meta); }
+  await annotLoad(meta.id);
+  if (token !== state.docToken) return;
   els.viewer.classList.remove('loading');
   measure();
   buildUnits();
@@ -206,6 +214,8 @@ function showReader(on) {
     keepScreenOn(true);
   } else if (!on && !els.reader.hidden) {
     setImmersive(false);
+    closePanels();
+    annotFlush();
     els.reader.hidden = true;
     els.library.hidden = false;
     keepScreenOn(false);
@@ -263,7 +273,7 @@ function rebuildLayout() {
   clearHires();
   view.z = 1; view.pending = null;
   state.slots.forEach((sl) => { sl.replaceChildren(); delete sl.dataset.unit; });
-  if (temp) { state.slots[1].append(temp); state.slots[1].dataset.unit = temp.dataset.unit; }
+  if (temp) { setSlotCanvas(state.slots[1], temp); state.slots[1].dataset.unit = temp.dataset.unit; }
   showPage();
 }
 
@@ -390,7 +400,7 @@ function fillSlot(slot, u) {
   if (!keep) slot.replaceChildren();
   if (!label) return;
   renderUnit(u).then((c) => {
-    if (slot.dataset.unit === label && c.parentNode !== slot) { slot.replaceChildren(c); applyAll(); }
+    if (slot.dataset.unit === label && c.parentNode !== slot) { setSlotCanvas(slot, c); applyAll(); }
   }).catch((e) => { if (e.message !== 'stale') console.warn('rendu', label, e); });
 }
 
@@ -449,10 +459,17 @@ function entryView(size, forward) {
 function applySlot(slot, v, animate) {
   const c = slot.firstChild, size = canvasSize(slot);
   if (!size) return;
-  c.classList.toggle('zanim', !!animate);
-  if (v.z === 1) { c.style.transform = ''; return; }
   const x0 = (state.viewW - size.w) / 2, y0 = (state.viewH - size.h) / 2;
-  c.style.transform = `translate(${v.L - x0}px, ${v.T - y0}px) scale(${v.z})`;
+  const tf = v.z === 1 ? '' : `translate(${v.L - x0}px, ${v.T - y0}px) scale(${v.z})`;
+  c.classList.toggle('zanim', !!animate);
+  c.style.transform = tf;
+  const svg = slot.querySelector('svg.annot');      // annotations : même position que la page
+  if (svg) {
+    svg.classList.toggle('zanim', !!animate);
+    svg.style.left = x0 + 'px'; svg.style.top = y0 + 'px';
+    svg.style.width = size.w + 'px'; svg.style.height = size.h + 'px';
+    svg.style.transform = tf;
+  }
 }
 
 function applyAll(animate) {
@@ -534,6 +551,8 @@ async function renderHires() {
     if (!still()) return;
   }
   hires.tasks = [];
+  const slot = state.slots[1];
+  if (hires.box.parentNode !== slot) slot.insertBefore(hires.box, slot.querySelector('svg.annot'));
   hires.box.replaceChildren(c);
   hires.box.style.transform = '';
   hires.shown = v;
@@ -545,7 +564,6 @@ let finishAnim = null;     // si une animation est en cours : fonction pour la t
 function setStrip(px, animate) {
   els.strip.classList.toggle('anim', !!animate);
   els.strip.style.transform = `translate3d(${px}px,0,0)`;
-  hires.box.style.visibility = px ? 'hidden' : '';
 }
 
 function goTo(delta) {
@@ -629,6 +647,8 @@ function viewerPoint(x, y) {
 }
 
 els.viewer.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'pen') { if (!drawing) penDown(e); return; }
+  if (penBusy()) return;          // paume posée pendant l'écriture : ignorée
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   try { els.viewer.setPointerCapture(e.pointerId); } catch (_) {}
   if (pointers.size === 2) { startPinch(); return; }
@@ -656,6 +676,7 @@ function startPinch() {
 }
 
 els.viewer.addEventListener('pointermove', (e) => {
+  if (drawing && e.pointerId === drawing.id) { penMove(e); return; }
   if (!pointers.has(e.pointerId)) return;
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
@@ -697,6 +718,7 @@ els.viewer.addEventListener('pointermove', (e) => {
 });
 
 function endPointer(e) {
+  if (drawing && e.pointerId === drawing.id) { penUp(e); return; }
   if (!pointers.has(e.pointerId)) return;
   pointers.delete(e.pointerId);
 
@@ -775,7 +797,9 @@ function updateSpreadMenu() {
 els.btnSpread.onclick = (e) => {
   e.stopPropagation();
   updateSpreadMenu();
-  els.spreadMenu.hidden = !els.spreadMenu.hidden;
+  const open = els.spreadMenu.hidden;
+  closePanels();
+  els.spreadMenu.hidden = !open;
 };
 els.spreadMenu.addEventListener('click', (e) => {
   const b = e.target.closest('button');
@@ -961,6 +985,359 @@ if ('serviceWorker' in navigator) {
     location.reload();
   });
 }
+
+/* =====================================================================
+   Annotations au stylet
+   - le stylet dessine (stylo, surligneur, gomme) ; le doigt navigue
+   - traits enregistrés en coordonnées de page PDF (unités PDF, origine en haut à gauche)
+   - un trait : { t: 'pen'|'hl', c: couleur, w: épaisseur, o: opacité, p: [x0,y0,x1,y1,…] }
+   ===================================================================== */
+const SVGNS = 'http://www.w3.org/2000/svg';
+
+const COLORS = {
+  pen: [['#000000', 'Noir'], ['#ffffff', 'Blanc'], ['#e53935', 'Rouge'], ['#1e63d6', 'Bleu'], ['#2e9d43', 'Vert']],
+  hl: [['#ffeb3b', 'Jaune'], ['#ff80ab', 'Rose'], ['#a5f28a', 'Vert clair']],
+};
+const WIDTHS = {            // en unités PDF (1/72 de pouce)
+  pen: { min: 0.3, max: 8, step: 0.1 },
+  hl: { min: 4, max: 28, step: 0.5 },
+  eraser: { min: 2, max: 40, step: 1 },
+};
+
+const annot = {
+  tool: 'pen',
+  settings: {
+    pen: { color: '#000000', width: 1.4, opacity: 1 },
+    hl: { color: '#ffeb3b', width: 12, opacity: 0.4 },
+    eraser: { width: 10 },
+  },
+  docId: null,
+  strokes: {},       // page -> [traits]
+  undo: [], redo: [],
+  saveTimer: 0,
+};
+try {
+  const saved = JSON.parse(localStorage.getItem('lutrin.outils') || 'null');
+  if (saved) { annot.tool = saved.tool || 'pen'; Object.assign(annot.settings, saved.settings || {}); }
+} catch (_) {}
+function saveToolSettings() {
+  try { localStorage.setItem('lutrin.outils', JSON.stringify({ tool: annot.tool, settings: annot.settings })); } catch (_) {}
+}
+
+/* ---------- Chargement / sauvegarde ---------- */
+async function annotLoad(docId) {
+  annotFlush();
+  annot.docId = docId;
+  annot.undo = []; annot.redo = [];
+  let rec = null;
+  try { rec = await db.get('annots', docId); } catch (e) { console.warn(e); }
+  annot.strokes = (rec && rec.pages) || {};
+  updateUndoButtons();
+}
+function annotSaveSoon() {
+  clearTimeout(annot.saveTimer);
+  annot.saveTimer = setTimeout(annotFlush, 400);
+}
+function annotFlush() {
+  clearTimeout(annot.saveTimer);
+  annot.saveTimer = 0;
+  if (!annot.docId || !annot.dirty) return;
+  annot.dirty = false;
+  db.put('annots', { pages: annot.strokes }, annot.docId).catch((e) => console.warn('sauvegarde annotations', e));
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') annotFlush(); });
+
+/* ---------- Dessin SVG ---------- */
+const fmt = (v) => Math.round(v * 100) / 100;
+function pathD(p) {
+  const n = p.length / 2;
+  if (n === 1) return `M${fmt(p[0])} ${fmt(p[1])}L${fmt(p[0])} ${fmt(p[1])}`;
+  let d = `M${fmt(p[0])} ${fmt(p[1])}`;
+  for (let i = 1; i < n - 1; i++) {      // courbe lissée passant par les milieux
+    const x = p[2 * i], y = p[2 * i + 1], nx = p[2 * i + 2], ny = p[2 * i + 3];
+    d += `Q${fmt(x)} ${fmt(y)} ${fmt((x + nx) / 2)} ${fmt((y + ny) / 2)}`;
+  }
+  return d + `L${fmt(p[2 * n - 2])} ${fmt(p[2 * n - 1])}`;
+}
+function strokeEl(s) {
+  const el = document.createElementNS(SVGNS, 'path');
+  el.setAttribute('d', pathD(s.p));
+  el.setAttribute('stroke', s.c);
+  el.setAttribute('stroke-width', s.w);
+  if (s.o < 1) el.setAttribute('stroke-opacity', s.o);
+  if (s.t === 'hl') el.setAttribute('class', 'hl');
+  return el;
+}
+function drawPageGroup(g, n) {
+  g.replaceChildren(...(annot.strokes[n] || []).map(strokeEl));
+}
+// Calque d'annotations posé sur l'image d'une vue (1 ou 2 pages)
+function makeLayer(c) {
+  const svg = document.createElementNS(SVGNS, 'svg');
+  svg.setAttribute('class', 'annot');
+  const w = parseFloat(c.style.width), h = parseFloat(c.style.height);
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  for (const part of c._parts || []) {
+    const g = document.createElementNS(SVGNS, 'g');
+    g.dataset.page = part.n;
+    g.setAttribute('transform', `translate(${part.x} 0) scale(${part.s})`);
+    drawPageGroup(g, part.n);
+    svg.append(g);
+  }
+  return svg;
+}
+function setSlotCanvas(slot, c) {
+  slot.replaceChildren(c, makeLayer(c));
+  hires.shown = null;
+}
+function refreshPage(n) {
+  document.querySelectorAll(`svg.annot g[data-page="${n}"]`).forEach((g) => drawPageGroup(g, n));
+}
+
+/* ---------- Position du stylet -> page et coordonnées PDF ---------- */
+function hitTest(clientX, clientY, forcePage) {
+  const c = state.slots[1].firstChild;
+  if (!c || !c._parts) return null;
+  const p = viewerPoint(clientX, clientY);
+  const ux = (p.x - view.L) / view.z, uy = (p.y - view.T) / view.z;   // en px de la vue au zoom 1
+  const cssW = parseFloat(c.style.width);
+  let part = null;
+  if (forcePage != null) part = c._parts.find((pt) => pt.n === forcePage);
+  else {
+    for (let i = 0; i < c._parts.length; i++) {
+      const pt = c._parts[i], end = i + 1 < c._parts.length ? c._parts[i + 1].x : cssW;
+      if (ux >= pt.x && ux < end) { part = pt; break; }
+    }
+    if (!part) part = ux < 0 ? c._parts[0] : c._parts[c._parts.length - 1];
+  }
+  if (!part) return null;
+  return { n: part.n, x: (ux - part.x) / part.s, y: uy / part.s, s: part.s };
+}
+
+/* ---------- Gestes du stylet ---------- */
+let drawing = null;     // trait ou gommage en cours
+let penUpAt = 0;        // pour ignorer la paume juste après l'écriture
+const penBusy = () => !!drawing || performance.now() - penUpAt < 300;
+
+function penDown(e) {
+  if (!state.pdf) return;
+  if (finishAnim) finishAnim();
+  closePanels();
+  try { els.viewer.setPointerCapture(e.pointerId); } catch (_) {}
+  const hit = hitTest(e.clientX, e.clientY);
+  if (!hit) return;
+  const tool = (e.buttons & 32) || e.button === 5 ? 'eraser' : annot.tool;   // bouton gomme du stylet
+  drawing = { id: e.pointerId, tool, n: hit.n, last: hit, changes: new Map() };
+  if (tool === 'eraser') { eraseSegment(hit, hit); return; }
+  const st = annot.settings[tool];
+  drawing.stroke = { t: tool, c: st.color, w: st.width, o: st.opacity, p: [hit.x, hit.y] };
+  const g = state.slots[1].querySelector(`svg.annot g[data-page="${hit.n}"]`);
+  drawing.el = strokeEl(drawing.stroke);
+  if (g) g.append(drawing.el);
+}
+
+function penMove(e) {
+  const d = drawing;
+  const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+  for (const ev of evs.length ? evs : [e]) {
+    if (d.tool === 'eraser') {
+      const hit = hitTest(ev.clientX, ev.clientY);
+      if (!hit) continue;
+      const prev = hit.n === d.last.n ? d.last : hit;
+      eraseSegment(prev, hit);
+      d.last = hit;
+    } else {
+      const hit = hitTest(ev.clientX, ev.clientY, d.n);
+      if (!hit) continue;
+      const p = d.stroke.p, lx = p[p.length - 2], ly = p[p.length - 1];
+      if (Math.hypot(hit.x - lx, hit.y - ly) < 0.4) continue;
+      p.push(hit.x, hit.y);
+    }
+  }
+  if (d.el) onFrame(() => { if (d.el) d.el.setAttribute('d', pathD(d.stroke.p)); });
+}
+
+function penUp(e) {
+  const d = drawing;
+  drawing = null;
+  penUpAt = performance.now();
+  if (e.type === 'pointercancel' && d.tool !== 'eraser') { if (d.el) d.el.remove(); return; }
+  if (d.tool === 'eraser') {
+    if (d.changes.size) pushUndo([...d.changes].map(([n, before]) => ({ n, before, after: annot.strokes[n] || [] })));
+    return;
+  }
+  const s = d.stroke;
+  s.p = densify(s.p, 1).map((v) => Math.round(v * 20) / 20);
+  if (s.p.length === 2) s.p.push(s.p[0], s.p[1]);       // simple point
+  const before = annot.strokes[d.n] || [];
+  annot.strokes[d.n] = [...before, s];
+  refreshPage(d.n);
+  pushUndo([{ n: d.n, before, after: annot.strokes[d.n] }]);
+}
+
+// Ajoute des points pour que deux points consécutifs soient à moins de « step » (utile pour gommer précisément)
+function densify(p, step) {
+  const out = [p[0], p[1]];
+  for (let i = 2; i < p.length; i += 2) {
+    const x0 = out[out.length - 2], y0 = out[out.length - 1], x1 = p[i], y1 = p[i + 1];
+    const k = Math.floor(Math.hypot(x1 - x0, y1 - y0) / step);
+    for (let j = 1; j <= k; j++) out.push(x0 + (x1 - x0) * j / (k + 1), y0 + (y1 - y0) * j / (k + 1));
+    out.push(x1, y1);
+  }
+  return out;
+}
+
+function distToSegment(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+  const t = l2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+// Gomme partielle : retire les points touchés et coupe les traits en morceaux
+function eraseSegment(a, b) {
+  const n = b.n, list = annot.strokes[n];
+  if (!list || !list.length) return;
+  const r = annot.settings.eraser.width / 2;
+  let changed = false;
+  const out = [];
+  for (const s of list) {
+    const reach = r + s.w / 2;
+    let hit = false;
+    const pieces = [];
+    let cur = [];
+    for (let i = 0; i < s.p.length; i += 2) {
+      if (distToSegment(s.p[i], s.p[i + 1], a.x, a.y, b.x, b.y) <= reach) {
+        hit = true;
+        if (cur.length >= 4) pieces.push(cur);
+        cur = [];
+      } else cur.push(s.p[i], s.p[i + 1]);
+    }
+    if (!hit) { out.push(s); continue; }
+    changed = true;
+    if (cur.length >= 4) pieces.push(cur);
+    for (const p of pieces) out.push({ ...s, p });
+  }
+  if (!changed) return;
+  if (!drawing.changes.has(n)) drawing.changes.set(n, list);
+  annot.strokes[n] = out;
+  refreshPage(n);
+}
+
+/* ---------- Annuler / rétablir ---------- */
+function pushUndo(changes) {
+  annot.undo.push(changes);
+  if (annot.undo.length > 300) annot.undo.shift();
+  annot.redo = [];
+  annot.dirty = true; annotSaveSoon();
+  updateUndoButtons();
+}
+function applyChanges(changes, which) {
+  for (const ch of changes) { annot.strokes[ch.n] = ch[which]; refreshPage(ch.n); }
+  annot.dirty = true; annotSaveSoon();
+  updateUndoButtons();
+}
+function undo() {
+  const ch = annot.undo.pop();
+  if (!ch) return;
+  annot.redo.push(ch);
+  applyChanges(ch, 'before');
+  showChangedPage(ch);
+}
+function redo() {
+  const ch = annot.redo.pop();
+  if (!ch) return;
+  annot.undo.push(ch);
+  applyChanges(ch, 'after');
+  showChangedPage(ch);
+}
+// Si le trait annulé est sur une autre page, on y retourne
+function showChangedPage(changes) {
+  const n = changes[0].n;
+  if (state.units[state.u] && !state.units[state.u].includes(n)) goToPage(n);
+}
+function updateUndoButtons() {
+  els.btnUndo.disabled = !annot.undo.length;
+  els.btnRedo.disabled = !annot.redo.length;
+  els.btnUndoFloat.classList.toggle('show', annot.undo.length > 0);
+}
+els.btnUndo.onclick = undo;
+els.btnRedo.onclick = redo;
+els.btnUndoFloat.onclick = undo;
+document.addEventListener('keydown', (e) => {
+  if (els.reader.hidden || !(e.ctrlKey || e.metaKey)) return;
+  if (e.key === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+  else if (e.key === 'y' || (e.key === 'Z' && e.shiftKey)) { e.preventDefault(); redo(); }
+});
+
+/* ---------- Panneau des outils ---------- */
+function closePanels() {
+  els.annotPanel.hidden = true;
+  els.spreadMenu.hidden = true;
+}
+els.btnPen.onclick = (e) => {
+  e.stopPropagation();
+  const open = els.annotPanel.hidden;
+  closePanels();
+  if (open) { buildPanel(); els.annotPanel.hidden = false; }
+};
+document.addEventListener('pointerdown', (e) => {
+  if (!els.annotPanel.hidden && !els.annotPanel.contains(e.target) && !els.btnPen.contains(e.target)) els.annotPanel.hidden = true;
+}, true);
+
+function buildPanel() {
+  const tool = annot.tool, st = annot.settings[tool];
+  els.annotPanel.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === tool));
+  // couleurs
+  els.annotColors.replaceChildren(...(COLORS[tool] || []).map(([col, name]) => {
+    const b = document.createElement('button');
+    b.className = 'swatch' + (st.color === col ? ' on' : '');
+    b.style.background = col;
+    b.title = name; b.setAttribute('aria-label', name);
+    b.onclick = () => { st.color = col; saveToolSettings(); buildPanel(); };
+    return b;
+  }));
+  els.annotColors.hidden = !COLORS[tool];
+  // épaisseur
+  const wr = WIDTHS[tool];
+  Object.assign(els.annotWidth, { min: wr.min, max: wr.max, step: wr.step });
+  els.annotWidth.value = st.width;
+  // transparence (0 % = opaque)
+  els.opacityRow.hidden = tool === 'eraser';
+  if (st.opacity != null) els.annotOpacity.value = Math.round((1 - st.opacity) * 100);
+  els.annotWidthLabel.textContent = tool === 'eraser' ? 'Taille de la gomme' : 'Épaisseur';
+  updatePreview();
+}
+function updatePreview() {
+  const tool = annot.tool, st = annot.settings[tool];
+  const c = state.slots[1] && state.slots[1].firstChild;
+  const scale = (c && c._parts ? c._parts[0].s : 1.4);        // taille réelle à l'écran (zoom 1)
+  const path = els.annotPreview.querySelector(':scope > path');
+  const dot = els.annotPreview.querySelector('circle');
+  path.setAttribute('display', tool === 'eraser' ? 'none' : 'inline');
+  dot.setAttribute('display', tool === 'eraser' ? 'inline' : 'none');
+  if (tool === 'eraser') { dot.setAttribute('r', Math.max(2, st.width * scale / 2)); return; }
+  path.setAttribute('stroke', st.color);
+  path.setAttribute('stroke-width', Math.max(0.5, st.width * scale));
+  path.setAttribute('stroke-opacity', st.opacity);
+  path.setAttribute('class', tool === 'hl' ? 'hl' : '');
+  updatePenButton();
+}
+function updatePenButton() {
+  const st = annot.settings[annot.tool];
+  els.penDot.style.background = annot.tool === 'eraser' ? 'transparent' : st.color;
+  els.penDot.classList.toggle('eraser', annot.tool === 'eraser');
+}
+els.annotPanel.querySelectorAll('[data-tool]').forEach((b) => {
+  b.onclick = () => { annot.tool = b.dataset.tool; saveToolSettings(); buildPanel(); updatePenButton(); };
+});
+els.annotWidth.addEventListener('input', () => {
+  annot.settings[annot.tool].width = +els.annotWidth.value; saveToolSettings(); updatePreview();
+});
+els.annotOpacity.addEventListener('input', () => {
+  annot.settings[annot.tool].opacity = 1 - els.annotOpacity.value / 100; saveToolSettings(); updatePreview();
+});
+updatePenButton();
+updateUndoButtons();
 
 /* =====================================================================
    PDF reçus de l'extérieur
