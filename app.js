@@ -3,7 +3,7 @@
 
 import * as pdfjsLib from './lib/pdf.min.mjs';
 
-const APP_VERSION = '5';
+const APP_VERSION = '6';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -278,6 +278,7 @@ async function drawPage({ pdf, n, W, H }) {
   c.height = Math.floor(vp.height);
   c.style.width = Math.floor(base.width * fit) + 'px';
   c.style.height = Math.floor(base.height * fit) + 'px';
+  c.dataset.page = n;
   const ctx = c.getContext('2d', { alpha: false });
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, c.width, c.height);
@@ -287,8 +288,10 @@ async function drawPage({ pdf, n, W, H }) {
 
 function fillSlot(slot, n) {
   if (slot.dataset.page == n && slot.firstChild) return;   // déjà en place
+  // On garde l'ancienne image de la même page en attendant la nouvelle (pas d'écran vide)
+  const keep = slot.firstChild && slot.firstChild.dataset.page == n;
   slot.dataset.page = n;
-  slot.replaceChildren();
+  if (!keep) slot.replaceChildren();
   if (n < 1 || n > state.numPages) return;
   renderPage(n).then((c) => {
     if (slot.dataset.page == n && c.parentNode !== slot) { slot.replaceChildren(c); applyAll(); }
@@ -742,16 +745,39 @@ function toast(msg, ms = 900) {
 }
 
 /* ---------- Taille d'écran / rotation ---------- */
+let resizeTimer = 0;
 new ResizeObserver(() => {
   if (!state.pdf) return;
-  if (measure()) {
-    if (finishAnim) finishAnim();
-    setStrip(0, false);
-    clearHires();
-    view.z = 1; view.pending = null;
+  const oldW = state.viewW, oldH = state.viewH;
+  const cur = canvasSize(state.slots[1]);
+  if (!measure()) return;
+  if (finishAnim) finishAnim();
+  setStrip(0, false);
+  clearHires();
+  // Point de la page au centre de l'écran, pour garder le zoom au même endroit
+  const rel = cur && view.z > 1.01
+    ? { u: (oldW / 2 - view.L) / (view.z * cur.w), w: (oldH / 2 - view.T) / (view.z * cur.h) } : null;
+  // 1) Tout de suite : on étire les pages déjà dessinées à la nouvelle taille
+  for (const slot of state.slots) {
+    const c = slot.firstChild;
+    if (!c || !c.width) continue;
+    const ratio = c.width / c.height;
+    const h = Math.min(state.viewH, state.viewW / ratio);
+    c.style.width = Math.floor(h * ratio) + 'px';
+    c.style.height = Math.floor(h) + 'px';
+  }
+  const size = canvasSize(state.slots[1]);
+  if (rel && size) {
+    view.L = state.viewW / 2 - rel.u * view.z * size.w;
+    view.T = state.viewH / 2 - rel.w * view.z * size.h;
+  }
+  applyAll();
+  // 2) Quand l'écran ne bouge plus : on redessine nettement, en arrière-plan
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
     state.slots.forEach((sl) => { delete sl.dataset.page; });
     showPage();
-  }
+  }, 300);
 }).observe(els.viewer);
 
 /* ---------- Garder l'écran allumé pendant la lecture ---------- */
