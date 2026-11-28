@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '14';
+const APP_VERSION = '15';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -26,6 +26,9 @@ const els = {
   btnExport: $('btnExport'), exportDialog: $('exportDialog'), exportTitle: $('exportTitle'), exportName: $('exportName'),
   exportStatus: $('exportStatus'), exportDir: $('exportDir'), exportChangeDir: $('exportChangeDir'),
   exportSave: $('exportSave'), exportShare: $('exportShare'), exportCancel: $('exportCancel'),
+  expSaved: $('expSaved'), expTemp: $('expTemp'), expSavedRow: $('expSavedRow'), expTempRow: $('expTempRow'),
+  btnPages: $('btnPages'), pagesView: $('pagesView'), pagesGrid: $('pagesGrid'), pagesCount: $('pagesCount'),
+  pagesAll: $('pagesAll'), pagesExtract: $('pagesExtract'), pagesClose: $('pagesClose'),
   dialog: $('dialog'), dialogTitle: $('dialogTitle'), dialogText: $('dialogText'), dialogButtons: $('dialogButtons'),
   updateBanner: $('updateBanner'), version: $('version'),
 };
@@ -238,6 +241,7 @@ function showReader(on) {
 
 els.btnBack.onclick = () => history.back();
 window.addEventListener('popstate', async () => {
+  if (!els.pagesView.hidden) { closePagesView(); return; }   // « retour » depuis les miniatures
   if (els.reader.hidden) return;
   if (hasTemp()) {
     history.pushState({ reader: true }, '');     // on reste sur la partition le temps de répondre
@@ -1609,7 +1613,7 @@ function hexToRgb(PDFLib, hex) {
 }
 
 // Construit le PDF annoté pour les pages demandées (numéros 1..N, dans l'ordre)
-async function buildAnnotatedPdf(pages) {
+async function buildAnnotatedPdf(pages, opts = { saved: true, temp: true }) {
   const PDFLib = await loadPdfLib();
   const blob = await db.get('files', state.meta.id);
   const src = await PDFLib.PDFDocument.load(await blob.arrayBuffer(), { ignoreEncryption: true });
@@ -1623,7 +1627,7 @@ async function buildAnnotatedPdf(pages) {
   }
   for (let i = 0; i < pages.length; i++) {
     const n = pages[i];
-    const strokes = [...(annot.strokes[n] || []), ...(annot.tmp[n] || [])];   // ce qui est affiché
+    const strokes = [...(opts.saved ? annot.strokes[n] || [] : []), ...(opts.temp ? annot.tmp[n] || [] : [])];
     if (!strokes.length) continue;
     const vp = (await state.pdf.getPage(n)).getViewport({ scale: 1 });
     const page = outPages[i];
@@ -1787,6 +1791,11 @@ let exportJob = null;   // { pages }
 async function openExport(pages, defaultName) {
   closePanels();
   exportJob = { pages, typed: false };
+  // Choix des annotations à intégrer (les temporaires ne sont jamais enregistrées dans votre partition)
+  const has = (store) => pages.some((n) => (store[n] || []).length);
+  els.expSaved.checked = true; els.expTemp.checked = true;
+  els.expSavedRow.hidden = !has(annot.strokes);
+  els.expTempRow.hidden = !has(annot.tmp);
   els.exportTitle.textContent = pages.length === state.numPages ? 'Enregistrer une copie annotée' : `Enregistrer ${pages.length} page${pages.length > 1 ? 's' : ''}`;
   els.exportName.value = defaultName;
   els.exportStatus.textContent = 'Recherche du titre sur la première page…';
@@ -1807,7 +1816,7 @@ els.exportChangeDir.onclick = async () => {
 
 async function exportFile() {
   els.exportStatus.textContent = 'Préparation du PDF…';
-  const bytes = await buildAnnotatedPdf(exportJob.pages);
+  const bytes = await buildAnnotatedPdf(exportJob.pages, { saved: els.expSaved.checked, temp: els.expTemp.checked });
   return new File([bytes], pdfName(), { type: 'application/pdf' });
 }
 
@@ -1821,6 +1830,7 @@ els.exportSave.onclick = async () => {
       a.href = URL.createObjectURL(file); a.download = file.name; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 10000);
       els.exportDialog.hidden = true; toast('Enregistré dans Téléchargements', 2500);
+      if (!els.pagesView.hidden) history.back();
       return;
     }
     const dir = await getSaveDir(false);      // avant tout calcul : le toucher autorise le choix du dossier
@@ -1840,6 +1850,7 @@ els.exportSave.onclick = async () => {
     await wr.write(file); await wr.close();
     exportJob = null; els.exportDialog.hidden = true;
     toast(`Enregistré dans « ${dir.name} »`, 2500);
+    if (!els.pagesView.hidden) history.back();
   } catch (e) {
     if (e && e.name === 'AbortError') { els.exportStatus.textContent = 'Choix du dossier annulé.'; return; }
     console.error(e);
@@ -1856,6 +1867,7 @@ els.exportShare.onclick = async () => {
     }
     await navigator.share({ files: [file], title: file.name });
     exportJob = null; els.exportDialog.hidden = true;
+    if (!els.pagesView.hidden) history.back();
   } catch (e) {
     if (e && e.name === 'AbortError') { els.exportStatus.textContent = ''; return; }
     console.error(e);
@@ -1870,6 +1882,115 @@ els.btnExport.onclick = () => {
   if (!state.pdf) return;
   openExport(Array.from({ length: state.numPages }, (_, i) => i + 1), state.meta.name.replace(/\.pdf$/i, ''));
 };
+
+/* =====================================================================
+   Vue d'ensemble des pages (miniatures) et extraction
+   ===================================================================== */
+const pagesView = { chosen: new Set(), observer: null, queue: [], busy: false, token: 0 };
+
+function openPagesView() {
+  if (!state.pdf) return;
+  closePanels();
+  clearSelection();
+  pagesView.chosen = new Set();
+  pagesView.token++;
+  els.pagesGrid.replaceChildren();
+  pagesView.queue = [];
+  if (pagesView.observer) pagesView.observer.disconnect();
+  pagesView.observer = new IntersectionObserver((entries) => {
+    for (const en of entries) if (en.isIntersecting) { queueThumb(en.target); pagesView.observer.unobserve(en.target); }
+  }, { root: els.pagesGrid, rootMargin: '400px' });
+  for (let n = 1; n <= state.numPages; n++) {
+    const card = document.createElement('button');
+    card.className = 'thumb';
+    card.dataset.page = n;
+    card.innerHTML = '<span class="paper"></span><span class="check"></span><span class="num"></span>';
+    card.querySelector('.num').textContent = n;
+    card.onclick = () => toggleThumb(n, card);
+    els.pagesGrid.append(card);
+    pagesView.observer.observe(card);
+  }
+  updatePagesBar();
+  els.pagesView.hidden = false;
+  history.pushState({ pages: true }, '');          // « retour » ferme la vue
+  // montre la page courante
+  const cur = els.pagesGrid.children[state.page - 1];
+  if (cur) cur.scrollIntoView({ block: 'center' });
+}
+
+function closePagesView() {
+  els.pagesView.hidden = true;
+  pagesView.token++;
+  if (pagesView.observer) pagesView.observer.disconnect();
+  els.pagesGrid.replaceChildren();
+}
+
+function toggleThumb(n, card) {
+  if (pagesView.chosen.has(n)) pagesView.chosen.delete(n); else pagesView.chosen.add(n);
+  card.classList.toggle('on', pagesView.chosen.has(n));
+  updatePagesBar();
+}
+function updatePagesBar() {
+  const k = pagesView.chosen.size;
+  els.pagesCount.textContent = k ? (k === 1 ? '1 page cochée' : `${k} pages cochées`) : 'Touchez les pages à extraire';
+  els.pagesExtract.disabled = !k;
+  els.pagesExtract.textContent = k ? `Extraire (${k})` : 'Extraire';
+}
+els.pagesAll.onclick = () => {
+  const all = pagesView.chosen.size < state.numPages;
+  pagesView.chosen = all ? new Set(Array.from({ length: state.numPages }, (_, i) => i + 1)) : new Set();
+  els.pagesGrid.querySelectorAll('.thumb').forEach((c) => c.classList.toggle('on', all));
+  updatePagesBar();
+};
+els.pagesClose.onclick = () => history.back();
+els.pagesExtract.onclick = () => {
+  const pages = [...pagesView.chosen].sort((a, b) => a - b);
+  if (!pages.length) return;
+  const base = state.meta.name.replace(/\.pdf$/i, '');
+  const label = pages.length === 1 ? `p${pages[0]}` : `p${pages[0]}-${pages[pages.length - 1]}`;
+  openExport(pages, `${base} ${label}`);
+};
+els.btnPages.onclick = openPagesView;
+
+// Miniatures dessinées une à une (avec les annotations par-dessus)
+function queueThumb(card) {
+  pagesView.queue.push(card);
+  pumpThumbs();
+}
+async function pumpThumbs() {
+  if (pagesView.busy) return;
+  pagesView.busy = true;
+  const token = pagesView.token;
+  while (pagesView.queue.length && token === pagesView.token) {
+    const card = pagesView.queue.shift();
+    const n = +card.dataset.page;
+    try {
+      const page = await state.pdf.getPage(n);
+      if (token !== pagesView.token) break;
+      const base = page.getViewport({ scale: 1 });
+      const cssW = card.querySelector('.paper').clientWidth || 160;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const vp = page.getViewport({ scale: (cssW / base.width) * dpr });
+      const c = document.createElement('canvas');
+      c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+      const ctx = c.getContext('2d', { alpha: false });
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      if (token !== pagesView.token) break;
+      const svg = document.createElementNS(SVGNS, 'svg');
+      svg.setAttribute('class', 'annot thumb-annot');
+      svg.setAttribute('viewBox', `0 0 ${base.width} ${base.height}`);
+      const g = document.createElementNS(SVGNS, 'g');
+      g.dataset.page = n;
+      drawPageGroup(g, n);
+      svg.append(g);
+      const paper = card.querySelector('.paper');
+      paper.style.aspectRatio = `${base.width} / ${base.height}`;
+      paper.replaceChildren(c, svg);
+    } catch (e) { console.warn('miniature', n, e); }
+  }
+  pagesView.busy = false;
+}
 
 /* =====================================================================
    PDF reçus de l'extérieur

@@ -46,6 +46,9 @@
         <svg viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19z"/><path d="M14 6l4 4"/></svg>
         <span id="penDot"></span>
       </button>
+      <button id="btnPages" class="icon" aria-label="Vue d'ensemble et extraction de pages">
+        <svg viewBox="0 0 24 24"><path d="M4 4h6v7H4zM14 4h6v7h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>
+      </button>
       <button id="btnExport" class="icon" aria-label="Enregistrer ou partager une copie annotée">
         <svg viewBox="0 0 24 24"><path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 13v7h14v-7"/></svg>
       </button>
@@ -100,12 +103,27 @@
     </button>
   </section>
 
+  <!-- Vue d'ensemble des pages -->
+  <section id="pagesView" hidden>
+    <div class="pages-bar">
+      <button id="pagesClose" class="icon" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <span id="pagesCount"></span>
+      <button id="pagesAll" class="text-btn">Tout</button>
+      <button id="pagesExtract" class="primary-small" disabled>Extraire</button>
+    </div>
+    <div id="pagesGrid"></div>
+  </section>
+
   <div id="exportDialog" hidden>
     <div class="box">
       <h3 id="exportTitle">Enregistrer une copie annotée</h3>
       <label class="field">Nom du fichier
         <span class="name-row"><input id="exportName" type="text" autocomplete="off" spellcheck="false"><span>.pdf</span></span>
       </label>
+      <div class="opts">
+        <label class="check" id="expSavedRow"><input type="checkbox" id="expSaved" checked> Mes annotations enregistrées</label>
+        <label class="check" id="expTempRow"><input type="checkbox" id="expTemp" checked> Annotations temporaires</label>
+      </div>
       <p id="exportStatus" class="status"></p>
       <p class="dir">Dossier : <strong id="exportDir"></strong> <button id="exportChangeDir" class="link">Changer</button></p>
       <div class="buttons">
