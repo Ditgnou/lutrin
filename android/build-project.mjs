@@ -20,6 +20,7 @@ Object.assign(twa, {
   fallbackType: 'customtabs',
   enableSiteSettingsShortcut: false,
   orientation: 'default',
+  minSdkVersion: 24,              // Android 7 minimum (exigé par la bibliothèque Google)
 });
 if (process.env.ICON_BASE) {          // tests locaux uniquement
   twa.iconUrl = process.env.ICON_BASE + 'icons/icon-512.png';
