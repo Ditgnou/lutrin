@@ -3,7 +3,7 @@
 
 import * as pdfjsLib from './lib/pdf.min.mjs';
 
-const APP_VERSION = '4';
+const APP_VERSION = '5';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -773,22 +773,35 @@ document.addEventListener('visibilitychange', () => {
    Mode hors ligne (service worker) et mises à jour
    ===================================================================== */
 if ('serviceWorker' in navigator) {
+  let applying = false;
+  // Applique la nouvelle version : tout de suite si on est sur la bibliothèque,
+  // sinon on affiche le bandeau (pour ne pas recharger pendant qu'on joue).
+  const offerUpdate = (reg) => {
+    if (!reg.waiting || !navigator.serviceWorker.controller) return;
+    if (els.reader.hidden) { applying = true; reg.waiting.postMessage('skipWaiting'); }
+    else els.updateBanner.hidden = false;
+  };
   navigator.serviceWorker.register('./sw.js').then((reg) => {
-    if (reg.waiting && navigator.serviceWorker.controller) els.updateBanner.hidden = false;
+    offerUpdate(reg);
     reg.addEventListener('updatefound', () => {
       const nw = reg.installing;
-      nw && nw.addEventListener('statechange', () => {
-        if (nw.state === 'installed' && navigator.serviceWorker.controller) els.updateBanner.hidden = false;
-      });
+      nw && nw.addEventListener('statechange', () => { if (nw.state === 'installed') offerUpdate(reg); });
     });
     els.updateBanner.onclick = () => {
+      applying = true;
       if (reg.waiting) reg.waiting.postMessage('skipWaiting'); else location.reload();
     };
+    // Vérifie s'il y a une nouvelle version à chaque retour dans l'app
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') reg.update().then(() => offerUpdate(reg)).catch(() => {});
+    });
+    // En revenant à la bibliothèque, on applique une mise à jour en attente
+    window.addEventListener('popstate', () => setTimeout(() => offerUpdate(reg), 300));
   }).catch((e) => console.warn('SW', e));
-  let reloading = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (els.updateBanner.hidden || reloading) return;   // uniquement après un toucher sur la bannière
-    reloading = true; location.reload();
+    if (!applying) return;
+    applying = false;
+    location.reload();
   });
 }
 
