@@ -149,3 +149,19 @@ body.immersive .slot canvas { box-shadow: none; }
 }
 #btnExitFull.show { opacity: 1; pointer-events: auto; }
 body:not(.immersive) #btnExitFull { display: none; }
+
+/* Affichage 2 pages (paysage uniquement) */
+#btnSpread { display: none; }
+body.landscape #btnSpread { display: grid; }
+#spreadMenu {
+  position: absolute; top: 60px; right: 60px; z-index: 6;
+  background: var(--panel); border-radius: 12px; padding: 6px;
+  box-shadow: 0 6px 24px rgba(0,0,0,.5);
+  display: flex; flex-direction: column; min-width: 280px;
+}
+#spreadMenu button {
+  background: none; border: none; text-align: left;
+  padding: 14px 16px 14px 40px; border-radius: 8px; font-size: 1rem; position: relative;
+}
+#spreadMenu button:active { background: #3a3a3c; }
+#spreadMenu button.on::before { content: "✓"; position: absolute; left: 14px; color: var(--accent); }

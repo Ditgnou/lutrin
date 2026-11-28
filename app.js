@@ -3,7 +3,7 @@
 
 import * as pdfjsLib from './lib/pdf.min.mjs';
 
-const APP_VERSION = '6';
+const APP_VERSION = '7';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -16,6 +16,7 @@ const els = {
   viewer: $('viewer'), strip: $('strip'), toast: $('toast'),
   btnSlider: $('btnSlider'), navbar: $('navbar'), pageSlider: $('pageSlider'),
   navNum: $('navNum'), navTotal: $('navTotal'), btnExitFull: $('btnExitFull'),
+  btnSpread: $('btnSpread'), spreadMenu: $('spreadMenu'),
   updateBanner: $('updateBanner'), version: $('version'),
 };
 els.version.textContent = 'version ' + APP_VERSION;
@@ -141,6 +142,8 @@ const GAP = 32;   // espace entre deux pages pendant le glissement (px)
 
 const state = {
   pdf: null, meta: null, page: 1, numPages: 0,
+  units: [],            // vues successives : [[1],[2],…] ou [[1,2],[3,4],…] ou [[1],[2,3],…]
+  u: 0,                 // vue affichée (state.page = première page de cette vue)
   docToken: 0,          // change à chaque ouverture, pour ignorer les rendus périmés
   cache: new Map(),     // "page@LxH" -> Promise<canvas>
   slots: [],            // 3 emplacements : précédente, courante, suivante
@@ -187,9 +190,11 @@ async function openDocument(meta, buf) {
   state.meta = meta;
   state.numPages = pdf.numPages;
   if (meta.numPages !== pdf.numPages) { meta.numPages = pdf.numPages; db.put('meta', meta); }
-  state.page = Math.min(Math.max(1, meta.lastPage || 1), state.numPages);
   els.viewer.classList.remove('loading');
   measure();
+  buildUnits();
+  setUnit(unitOf(Math.min(Math.max(1, meta.lastPage || 1), state.numPages)));
+  updateSpreadMenu();
   showPage();
 }
 
@@ -220,28 +225,65 @@ window.addEventListener('popstate', () => { if (!els.reader.hidden) showReader(f
 function measure() {
   const r = els.viewer.getBoundingClientRect();
   const w = Math.round(r.width), h = Math.round(r.height);
+  document.body.classList.toggle('landscape', w > h);
   const changed = w !== state.viewW || h !== state.viewH;
   state.viewW = w; state.viewH = h;
   return changed;
 }
 
-/* Les pages sont dessinées une à une, dans l'ordre de priorité :
-   courante, suivante, précédente, suivante+1… Une page qu'on a déjà
+/* ---------- Vues : 1 page, ou 2 pages côte à côte en paysage ---------- */
+function spreadMode() { return (state.meta && state.meta.spread) || 'single'; }
+function isLandscape() { return state.viewW > state.viewH; }
+
+function buildUnits() {
+  const N = state.numPages;
+  const mode = isLandscape() ? spreadMode() : 'single';
+  const units = [];
+  let i = 1;
+  if (mode === 'cover') { units.push([1]); i = 2; }        // 1 seule, puis 2-3, 4-5…
+  if (mode === 'single') for (; i <= N; i++) units.push([i]);
+  else for (; i <= N; i += 2) units.push(i + 1 <= N ? [i, i + 1] : [i]);
+  state.units = units;
+  state.layoutLandscape = isLandscape();
+}
+function unitOf(n) { return Math.max(0, state.units.findIndex((un) => un.includes(n))); }
+function unitLabel(u) { return state.units[u].join('-'); }
+function setUnit(u) { state.u = u; state.page = state.units[u][0]; }
+
+// Recalcule les vues (changement de mode ou d'orientation) en restant sur la même page
+function rebuildLayout() {
+  if (!state.pdf) return;
+  const page = state.page;
+  buildUnits();
+  setUnit(unitOf(page));
+  if (finishAnim) finishAnim();
+  setStrip(0, false);
+  state.cache.clear();
+  clearHires();
+  view.z = 1; view.pending = null;
+  state.slots.forEach((sl) => { sl.replaceChildren(); delete sl.dataset.unit; });
+  showPage();
+}
+
+/* Les vues sont dessinées une à une, dans l'ordre de priorité :
+   courante, suivante, précédente, suivante+1… Une vue qu'on a déjà
    dépassée n'est plus dessinée inutilement. */
 const renderQueue = [];
 let rendering = false;
 
-function priority(n) {
-  const d = n - state.page;
+function priority(u) {
+  const d = u - state.u;
   return d >= 0 ? d * 2 : -d * 2 + 1;    // on privilégie le sens de lecture
 }
 
-function renderPage(n) {
-  const key = `${n}@${state.viewW}x${state.viewH}`;
+function cacheKey(u) { return `${unitLabel(u)}@${state.viewW}x${state.viewH}`; }
+
+function renderUnit(u) {
+  const key = cacheKey(u);
   if (state.cache.has(key)) return state.cache.get(key);
   let job;
   const p = new Promise((resolve, reject) => {
-    job = { n, key, resolve, reject, token: state.docToken, pdf: state.pdf, W: state.viewW, H: state.viewH };
+    job = { u, pages: state.units[u], key, resolve, reject, token: state.docToken, pdf: state.pdf, W: state.viewW, H: state.viewH };
   });
   p.catch(() => { if (state.cache.get(key) === p) state.cache.delete(key); });
   state.cache.set(key, p);
@@ -254,66 +296,79 @@ async function pumpRenders() {
   if (rendering) return;
   rendering = true;
   while (renderQueue.length) {
-    renderQueue.sort((a, b) => priority(a.n) - priority(b.n));
+    renderQueue.sort((a, b) => priority(a.u) - priority(b.u));
     const job = renderQueue.shift();
     if (job.token !== state.docToken || !state.cache.has(job.key)) { job.reject(new Error('stale')); continue; }
-    try { job.resolve(await drawPage(job)); } catch (e) { job.reject(e); }
+    try { job.resolve(await drawUnit(job)); } catch (e) { job.reject(e); }
   }
   rendering = false;
 }
 
-async function drawPage({ pdf, n, W, H }) {
-  const page = await pdf.getPage(n);
-  const base = page.getViewport({ scale: 1 });
-  const fit = Math.min(W / base.width, H / base.height);   // page entière visible
+// Dessine une vue (1 ou 2 pages, mises à la même hauteur) dans un seul canvas.
+// c._parts garde la position de chaque page, pour le zoom net (et plus tard les annotations).
+async function drawUnit({ pdf, pages, W, H }) {
+  const pp = await Promise.all(pages.map((n) => pdf.getPage(n)));
+  const bases = pp.map((pg) => pg.getViewport({ scale: 1 }));
+  const H0 = Math.max(...bases.map((b) => b.height));
+  const norm = bases.map((b) => H0 / b.height);
+  const TW = bases.reduce((sum, b, i) => sum + b.width * norm[i], 0);
+  const fit = Math.min(W / TW, H / H0);                   // vue entière visible
   const dpr = Math.min(window.devicePixelRatio || 1, 2);   // au-delà, l'œil ne voit pas la différence
-  let scale = fit * dpr;
+  let k = fit * dpr;
   const MAX_PIXELS = 8e6;                                    // limite mémoire / fluidité
-  if (base.width * base.height * scale * scale > MAX_PIXELS) {
-    scale = Math.sqrt(MAX_PIXELS / (base.width * base.height));
-  }
-  const vp = page.getViewport({ scale });
+  if (TW * H0 * k * k > MAX_PIXELS) k = Math.sqrt(MAX_PIXELS / (TW * H0));
   const c = document.createElement('canvas');
-  c.width = Math.floor(vp.width);
-  c.height = Math.floor(vp.height);
-  c.style.width = Math.floor(base.width * fit) + 'px';
-  c.style.height = Math.floor(base.height * fit) + 'px';
-  c.dataset.page = n;
+  c.width = Math.floor(TW * k);
+  c.height = Math.floor(H0 * k);
+  c.style.width = Math.floor(TW * fit) + 'px';
+  c.style.height = Math.floor(H0 * fit) + 'px';
+  c.dataset.unit = pages.join('-');
   const ctx = c.getContext('2d', { alpha: false });
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, c.width, c.height);
-  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  const parts = [];
+  let x = 0;
+  for (let i = 0; i < pp.length; i++) {
+    const vp = pp[i].getViewport({ scale: norm[i] * k, offsetX: x * k });
+    await pp[i].render({ canvasContext: ctx, viewport: vp, background: 'rgba(0,0,0,0)' }).promise;
+    parts.push({ n: pages[i], x: x * fit, s: norm[i] * fit });   // en px à l'écran (zoom 1)
+    x += bases[i].width * norm[i];
+    if (i < pp.length - 1) {          // fin trait gris entre deux pages
+      ctx.fillStyle = '#c8c8c8';
+      ctx.fillRect(Math.round(x * k) - 1, 0, Math.max(1, Math.round(dpr)), c.height);
+    }
+  }
+  c._parts = parts;
   return c;
 }
 
-function fillSlot(slot, n) {
-  if (slot.dataset.page == n && slot.firstChild) return;   // déjà en place
-  // On garde l'ancienne image de la même page en attendant la nouvelle (pas d'écran vide)
-  const keep = slot.firstChild && slot.firstChild.dataset.page == n;
-  slot.dataset.page = n;
+function fillSlot(slot, u) {
+  const label = u >= 0 && u < state.units.length ? unitLabel(u) : '';
+  if (slot.dataset.unit === label && (slot.firstChild || !label)) return;   // déjà en place
+  // On garde l'ancienne image de la même vue en attendant la nouvelle (pas d'écran vide)
+  const keep = label && slot.firstChild && slot.firstChild.dataset.unit === label;
+  slot.dataset.unit = label;
   if (!keep) slot.replaceChildren();
-  if (n < 1 || n > state.numPages) return;
-  renderPage(n).then((c) => {
-    if (slot.dataset.page == n && c.parentNode !== slot) { slot.replaceChildren(c); applyAll(); }
-  }).catch((e) => { if (e.message !== 'stale') console.warn('rendu page', n, e); });
+  if (!label) return;
+  renderUnit(u).then((c) => {
+    if (slot.dataset.unit === label && c.parentNode !== slot) { slot.replaceChildren(c); applyAll(); }
+  }).catch((e) => { if (e.message !== 'stale') console.warn('rendu', label, e); });
 }
 
 function showPage() {
   if (!state.pdf) return;
-  const n = state.page;
-  // Libère les pages éloignées pour économiser la mémoire
-  const suffix = `@${state.viewW}x${state.viewH}`;
-  for (const k of state.cache.keys()) {
-    const [pg, size] = k.split('@');
-    if ('@' + size !== suffix || +pg < n - 1 || +pg > n + 2) state.cache.delete(k);
-  }
-  fillSlot(state.slots[1], n);
-  fillSlot(state.slots[2], n + 1);
-  fillSlot(state.slots[0], n - 1);
-  if (n + 2 <= state.numPages) renderPage(n + 2).catch(() => {});   // préparée à l'avance
+  const u = state.u;
+  // Libère les vues éloignées pour économiser la mémoire
+  const keepKeys = new Set();
+  for (let i = u - 1; i <= u + 2; i++) if (i >= 0 && i < state.units.length) keepKeys.add(cacheKey(i));
+  for (const k of state.cache.keys()) if (!keepKeys.has(k)) state.cache.delete(k);
+  fillSlot(state.slots[1], u);
+  fillSlot(state.slots[2], u + 1);
+  fillSlot(state.slots[0], u - 1);
+  if (u + 2 < state.units.length) renderUnit(u + 2).catch(() => {});   // préparée à l'avance
   applyAll();
   updateNav();
-  els.pageInfo.textContent = `${n} / ${state.numPages}`;
+  els.pageInfo.textContent = `${unitLabel(u)} / ${state.numPages}`;
   rememberPage();
 }
 
@@ -394,18 +449,19 @@ function zoomAround(from, z, sx0, sy0, sx = sx0, sy = sy0) {
 
 /* Version nette de la partie visible quand on est zoomé : la page de base
    est dessinée pour la taille « page entière » et deviendrait floue. */
-const hires = { box: $('hires'), task: null, timer: 0, shown: null };
+const hires = { box: $('hires'), tasks: [], gen: 0, timer: 0, shown: null };
+function cancelHiresTasks() { hires.gen++; hires.tasks.forEach((t) => t.cancel()); hires.tasks = []; }
 
 function clearHires() {
   clearTimeout(hires.timer);
-  if (hires.task) { hires.task.cancel(); hires.task = null; }
+  cancelHiresTasks();
   hires.box.replaceChildren();
   hires.shown = null;
 }
 
 function scheduleHires() {
   clearTimeout(hires.timer);
-  if (hires.task) { hires.task.cancel(); hires.task = null; }
+  cancelHiresTasks();
   if (view.z <= 1.01 || !state.pdf) { clearHires(); return; }
   const h = hires.shown;
   if (h) {      // en attendant la nouvelle image, on déplace l'ancienne
@@ -416,26 +472,29 @@ function scheduleHires() {
 }
 
 async function renderHires() {
-  const size = canvasSize(state.slots[1]);
-  if (!size || !state.pdf) return;
-  const n = state.page, token = state.docToken, v = { z: view.z, L: view.L, T: view.T };
-  const page = await state.pdf.getPage(n);
-  if (n !== state.page || token !== state.docToken || v.z !== view.z || v.L !== view.L || v.T !== view.T) return;
-  const base = page.getViewport({ scale: 1 });
+  const cur = state.slots[1].firstChild, size = canvasSize(state.slots[1]);
+  if (!size || !state.pdf || !cur._parts) return;
+  const gen = ++hires.gen, u = state.u, token = state.docToken, v = { z: view.z, L: view.L, T: view.T };
+  const still = () => gen === hires.gen && u === state.u && token === state.docToken &&
+    v.z === view.z && v.L === view.L && v.T === view.T;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const W = state.viewW, H = state.viewH;
-  const vp = page.getViewport({ scale: (size.w / base.width) * v.z * dpr, offsetX: v.L * dpr, offsetY: v.T * dpr });
   const c = document.createElement('canvas');
   c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
   c.style.width = W + 'px'; c.style.height = H + 'px';
   const ctx = c.getContext('2d');
   ctx.fillStyle = '#fff';
   ctx.fillRect(v.L * dpr, v.T * dpr, size.w * v.z * dpr, size.h * v.z * dpr);
-  const task = page.render({ canvasContext: ctx, viewport: vp, background: 'rgba(0,0,0,0)' });
-  hires.task = task;
-  try { await task.promise; } catch (_) { return; }   // annulé : la vue a changé
-  if (hires.task !== task) return;
-  hires.task = null;
+  for (const part of cur._parts) {
+    const page = await state.pdf.getPage(part.n);
+    if (!still()) return;
+    const vp = page.getViewport({ scale: part.s * v.z * dpr, offsetX: (v.L + part.x * v.z) * dpr, offsetY: v.T * dpr });
+    const task = page.render({ canvasContext: ctx, viewport: vp, background: 'rgba(0,0,0,0)' });
+    hires.tasks.push(task);
+    try { await task.promise; } catch (_) { return; }   // annulé : la vue a changé
+    if (!still()) return;
+  }
+  hires.tasks = [];
   hires.box.replaceChildren(c);
   hires.box.style.transform = '';
   hires.shown = v;
@@ -453,8 +512,8 @@ function setStrip(px, animate) {
 function goTo(delta) {
   if (!state.pdf) return;
   if (finishAnim) finishAnim();          // on enchaîne sans attendre la fin de l'animation
-  const target = state.page + delta;
-  if (target < 1 || target > state.numPages) { setStrip(0, true); return; }
+  const target = state.u + delta;
+  if (target < 0 || target >= state.units.length) { setStrip(0, true); return; }
   clearHires();
   setStrip(-delta * (state.viewW + GAP), true);
   const done = () => {
@@ -468,9 +527,9 @@ function goTo(delta) {
     state.slots.forEach((s, i) => { s.style.left = `calc(${(i - 1) * 100}% + ${(i - 1) * GAP}px)`; });
     if (view.z > 1.01) view.pending = delta > 0 ? 'next' : 'prev';
     setStrip(0, false);
-    state.page = target;
+    setUnit(target);
     showPage();
-    if (document.body.classList.contains('immersive')) toast(`${state.page} / ${state.numPages}`);
+    if (document.body.classList.contains('immersive')) toast(`${unitLabel(state.u)} / ${state.numPages}`);
   };
   finishAnim = done;
   const fallback = setTimeout(done, 350);
@@ -480,11 +539,12 @@ function goTo(delta) {
 function goToPage(n) {
   if (!state.pdf) return;
   n = Math.min(Math.max(1, n), state.numPages);
-  if (n === state.page) return;
+  const u = unitOf(n);
+  if (u === state.u) return;
   if (finishAnim) finishAnim();
   clearHires();
   if (view.z > 1.01) view.pending = 'next';    // on arrive en haut de la page
-  state.page = n; showPage();
+  setUnit(u); showPage();
 }
 
 /* ---------- Gestes au doigt ----------
@@ -581,7 +641,7 @@ els.viewer.addEventListener('pointermove', (e) => {
   g.lastX = e.clientX; g.lastT = now;
 
   if (g.mode === 'turn') {
-    const atEnd = (dx > 0 && state.page === 1) || (dx < 0 && state.page === state.numPages);
+    const atEnd = (dx > 0 && state.u === 0) || (dx < 0 && state.u === state.units.length - 1);
     g.dx = atEnd ? dx * 0.3 : dx;      // effet "élastique" en début/fin de partition
     onFrame(() => setStrip(g.dx, false));
   } else if (g.mode === 'pan') {
@@ -591,7 +651,7 @@ els.viewer.addEventListener('pointermove', (e) => {
     const c = clampView(want, size);
     let over = want.L - c.L;           // ce qui dépasse du bord : sert à tourner la page
     if (!((over > 0 && g.edgeL) || (over < 0 && g.edgeR))) over = 0;
-    if ((over > 0 && state.page === 1) || (over < 0 && state.page === state.numPages)) over *= 0.3;
+    if ((over > 0 && state.u === 0) || (over < 0 && state.u === state.units.length - 1)) over *= 0.3;
     g.dx = over;
     onFrame(() => { setView(c); setStrip(over, false); });
   }
@@ -667,6 +727,32 @@ els.viewer.addEventListener('wheel', (e) => {
   if (z === 1) resetZoom(); else { setView(zoomAround(view, z, p.x, p.y)); rememberZoom(); }
 }, { passive: false });
 
+/* ---------- Affichage 2 pages ---------- */
+function updateSpreadMenu() {
+  const mode = spreadMode();
+  els.spreadMenu.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
+  els.btnSpread.classList.toggle('on', mode !== 'single');
+}
+els.btnSpread.onclick = (e) => {
+  e.stopPropagation();
+  updateSpreadMenu();
+  els.spreadMenu.hidden = !els.spreadMenu.hidden;
+};
+els.spreadMenu.addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b || !state.meta) return;
+  els.spreadMenu.hidden = true;
+  if (b.dataset.mode === spreadMode()) return;
+  state.meta.spread = b.dataset.mode;          // mémorisé pour cette partition
+  db.put('meta', state.meta);
+  updateSpreadMenu();
+  rebuildLayout();
+});
+// Toucher ailleurs ferme le menu
+document.addEventListener('pointerdown', (e) => {
+  if (!els.spreadMenu.hidden && !els.spreadMenu.contains(e.target) && !els.btnSpread.contains(e.target)) els.spreadMenu.hidden = true;
+}, true);
+
 /* ---------- Curseur de navigation ---------- */
 let sliderOn = false;
 try { sliderOn = localStorage.getItem('lutrin.curseur') === '1'; } catch (_) {}
@@ -682,7 +768,7 @@ els.btnSlider.onclick = () => showSlider(!sliderOn);
 function updateNav() {
   els.pageSlider.max = state.numPages;
   els.pageSlider.value = state.page;
-  els.navNum.textContent = state.page;
+  els.navNum.textContent = unitLabel(state.u);
   els.navTotal.textContent = state.numPages;
 }
 
@@ -751,6 +837,10 @@ new ResizeObserver(() => {
   const oldW = state.viewW, oldH = state.viewH;
   const cur = canvasSize(state.slots[1]);
   if (!measure()) return;
+  if (isLandscape() !== state.layoutLandscape && spreadMode() !== 'single') {
+    rebuildLayout();          // passage portrait <-> paysage : 1 page <-> 2 pages
+    return;
+  }
   if (finishAnim) finishAnim();
   setStrip(0, false);
   clearHires();
@@ -763,8 +853,10 @@ new ResizeObserver(() => {
     if (!c || !c.width) continue;
     const ratio = c.width / c.height;
     const h = Math.min(state.viewH, state.viewW / ratio);
+    const f = Math.floor(h * ratio) / parseFloat(c.style.width);
     c.style.width = Math.floor(h * ratio) + 'px';
     c.style.height = Math.floor(h) + 'px';
+    if (c._parts) c._parts = c._parts.map((pt) => ({ n: pt.n, x: pt.x * f, s: pt.s * f }));
   }
   const size = canvasSize(state.slots[1]);
   if (rel && size) {
@@ -775,7 +867,7 @@ new ResizeObserver(() => {
   // 2) Quand l'écran ne bouge plus : on redessine nettement, en arrière-plan
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
-    state.slots.forEach((sl) => { delete sl.dataset.page; });
+    state.slots.forEach((sl) => { delete sl.dataset.unit; });
     showPage();
   }, 300);
 }).observe(els.viewer);
