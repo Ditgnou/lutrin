@@ -108,10 +108,18 @@
     <div class="pages-bar">
       <button id="pagesClose" class="icon" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
       <span id="pagesCount"></span>
+      <button id="pagesRestore" class="text-btn" hidden>↺ Version précédente</button>
+      <button id="pagesAdd" class="icon" aria-label="Ajouter un PDF"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
       <button id="pagesAll" class="text-btn">Tout</button>
       <button id="pagesExtract" class="primary-small" disabled>Extraire</button>
     </div>
     <div id="pagesGrid"></div>
+    <div id="pagesChanges" hidden>
+      <span>Pages modifiées</span>
+      <button id="pagesDiscard" class="text-btn">Abandonner</button>
+      <button id="pagesApply" class="primary-small">Enregistrer</button>
+    </div>
+    <input type="file" id="pagesAddInput" accept="application/pdf,.pdf" multiple hidden>
   </section>
 
   <div id="exportDialog" hidden>
