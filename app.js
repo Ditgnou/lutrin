@@ -3,14 +3,14 @@
 
 import * as pdfjsLib from './lib/pdf.min.mjs';
 
-const APP_VERSION = '7';
+const APP_VERSION = '8';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const els = {
   library: $('library'), reader: $('reader'),
-  btnOpenBig: $('btnOpenBig'), btnOpen: $('btnOpen'), btnBack: $('btnBack'), btnFull: $('btnFull'),
+  btnOpenBig: $('btnOpenBig'), btnBack: $('btnBack'), btnFull: $('btnFull'),
   fileInput: $('fileInput'), recentTitle: $('recentTitle'), recentList: $('recentList'),
   docTitle: $('docTitle'), pageInfo: $('pageInfo'),
   viewer: $('viewer'), strip: $('strip'), toast: $('toast'),
@@ -96,7 +96,6 @@ async function refreshLibrary() {
 
 function pickFile() { els.fileInput.value = ''; els.fileInput.click(); }
 els.btnOpenBig.onclick = pickFile;
-els.btnOpen.onclick = pickFile;
 
 els.fileInput.onchange = () => {
   const file = els.fileInput.files[0];
@@ -258,11 +257,51 @@ function rebuildLayout() {
   setUnit(unitOf(page));
   if (finishAnim) finishAnim();
   setStrip(0, false);
+  // Image provisoire immédiate, faite avec les pages déjà dessinées
+  const temp = quickUnit(state.units[state.u]);
   state.cache.clear();
   clearHires();
   view.z = 1; view.pending = null;
   state.slots.forEach((sl) => { sl.replaceChildren(); delete sl.dataset.unit; });
+  if (temp) { state.slots[1].append(temp); state.slots[1].dataset.unit = temp.dataset.unit; }
   showPage();
+}
+
+// Assemble une vue à partir des pages déjà affichées (découpe ou juxtaposition),
+// sans attendre le rendu du PDF. Renvoie null s'il manque une page.
+function quickUnit(pages) {
+  const src = new Map();
+  for (const slot of state.slots) {
+    const c = slot.firstChild;
+    if (!c || !c._parts) continue;
+    const cssW = parseFloat(c.style.width), cssH = parseFloat(c.style.height), bk = c.width / cssW;
+    c._parts.forEach((pt, i) => {
+      const next = c._parts[i + 1];
+      const w = (next ? next.x : cssW) - pt.x;
+      src.set(pt.n, { c, sx: pt.x * bk, sw: w * bk, sh: c.height, ratio: w / cssH, s: pt.s / cssH });
+    });
+  }
+  if (!pages.every((n) => src.has(n))) return null;
+  const parts = pages.map((n) => src.get(n));
+  const sumRatio = parts.reduce((a, q) => a + q.ratio, 0);
+  const h = Math.min(state.viewH, state.viewW / sumRatio);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const c = document.createElement('canvas');
+  c.width = Math.floor(sumRatio * h * dpr); c.height = Math.floor(h * dpr);
+  c.style.width = Math.floor(sumRatio * h) + 'px'; c.style.height = Math.floor(h) + 'px';
+  const ctx = c.getContext('2d', { alpha: false });
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  let x = 0;
+  c._parts = parts.map((q, i) => {
+    const w = q.ratio * h;
+    ctx.drawImage(q.c, q.sx, 0, q.sw, q.sh, x * dpr, 0, w * dpr, h * dpr);
+    const part = { n: pages[i], x, s: q.s * h };
+    x += w;
+    return part;
+  });
+  c.dataset.unit = pages.join('-');
+  c.dataset.temp = '1';      // provisoire : sera remplacée par le vrai rendu
+  return c;
 }
 
 /* Les vues sont dessinées une à une, dans l'ordre de priorité :
@@ -344,7 +383,7 @@ async function drawUnit({ pdf, pages, W, H }) {
 
 function fillSlot(slot, u) {
   const label = u >= 0 && u < state.units.length ? unitLabel(u) : '';
-  if (slot.dataset.unit === label && (slot.firstChild || !label)) return;   // déjà en place
+  if (slot.dataset.unit === label && ((slot.firstChild && !slot.firstChild.dataset.temp) || !label)) return;   // déjà en place
   // On garde l'ancienne image de la même vue en attendant la nouvelle (pas d'écran vide)
   const keep = label && slot.firstChild && slot.firstChild.dataset.unit === label;
   slot.dataset.unit = label;
