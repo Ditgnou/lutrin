@@ -1,6 +1,6 @@
 // Service worker de Lutrin : permet à l'app de fonctionner hors ligne.
 // IMPORTANT : à chaque nouvelle version de l'app, augmenter le numéro ci-dessous.
-const VERSION = 'lutrin-v10';
+const VERSION = 'lutrin-v11';
 
 const ASSETS = [
   "./",
@@ -34,7 +34,9 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(ASSETS)));
+  // { cache: 'reload' } : on prend les fichiers sur le serveur, jamais une copie
+  // gardée par le navigateur (sinon une mise à jour rapprochée récupère l'ancien code)
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' })))));
 });
 
 self.addEventListener('activate', (e) => {
