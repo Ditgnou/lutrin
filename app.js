@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '19';
+const APP_VERSION = '20';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -60,7 +60,9 @@ async function showOfflineStatus() {
       if (w && !w._suivi) { w._suivi = true; w.addEventListener('statechange', () => setTimeout(showOfflineStatus, 500)); }
     }
   } catch (e) { text = 'Hors ligne : état inconnu'; }
-  els.offlineState.textContent = text;
+  let perfText = '';
+  try { perfText = localStorage.getItem('lutrin.perf') || ''; } catch (_) {}
+  els.offlineState.textContent = text + (perfText ? '\n' + perfText : '');
 }
 setTimeout(showOfflineStatus, 1500);
 if ('serviceWorker' in navigator) navigator.serviceWorker.ready.then(() => setTimeout(showOfflineStatus, 3000));
@@ -238,6 +240,7 @@ async function openDocument(meta, buf) {
   state.meta = meta;
   state.numPages = pdf.numPages;
   if (meta.numPages !== pdf.numPages) { meta.numPages = pdf.numPages; db.put('meta', meta); }
+  perfReset();
   await annotLoad(meta.id);
   if (token !== state.docToken) return;
   els.viewer.classList.remove('loading');
@@ -259,6 +262,7 @@ function showReader(on) {
     setImmersive(false);
     closePanels();
     annotFlush();
+    perfSave();
     els.reader.hidden = true;
     els.library.hidden = false;
     keepScreenOn(false);
@@ -267,6 +271,7 @@ function showReader(on) {
     state.cache.clear();
     state.slots.forEach((s) => s.replaceChildren());
     refreshLibrary();
+    showOfflineStatus();
   }
 }
 
@@ -303,6 +308,43 @@ function measure() {
   const changed = w !== state.viewW || h !== state.viewH;
   state.viewW = w; state.viewH = h;
   return changed;
+}
+
+/* ---------- Relevé des ralentissements (aide au dépannage) ----------
+   Chaque blocage de plus de 50 ms est attribué à ce que Lutrin faisait à ce moment-là. */
+const perf = { acts: [], counts: {}, n: 0, max: 0 };
+function track(label, fn) {             // mesure une activité (synchrone ou non)
+  const a = { label, t0: performance.now(), t1: Infinity };
+  perf.acts.push(a); if (perf.acts.length > 60) perf.acts.shift();
+  const end = () => { a.t1 = performance.now(); };
+  try {
+    const r = fn();
+    if (r && typeof r.then === 'function') return r.finally(end);
+    end(); return r;
+  } catch (e) { end(); throw e; }
+}
+try {
+  new PerformanceObserver((list) => {
+    if (els.reader.hidden) return;
+    for (const e of list.getEntries()) {
+      const s0 = e.startTime, s1 = e.startTime + e.duration;
+      // activité qui occupe la plus grande part du blocage (sinon : travail du navigateur)
+      let best = null, bestOv = 0;
+      for (const x of perf.acts) {
+        const ov = Math.min(x.t1 === Infinity ? s1 : x.t1, s1) - Math.max(x.t0, s0);
+        if (ov > bestOv) { bestOv = ov; best = x; }
+      }
+      const label = best && bestOv > e.duration * 0.3 ? best.label : 'affichage / mémoire du navigateur';
+      perf.counts[label] = (perf.counts[label] || 0) + 1;
+      perf.n++; perf.max = Math.max(perf.max, Math.round(e.duration));
+    }
+  }).observe({ type: 'longtask' });
+} catch (_) { /* non disponible */ }
+function perfReset() { perf.counts = {}; perf.n = 0; perf.max = 0; }
+function perfSave() {
+  if (!perf.n) { try { localStorage.removeItem('lutrin.perf'); } catch (_) {} return; }
+  const detail = Object.entries(perf.counts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} : ${v}`).join(', ');
+  try { localStorage.setItem('lutrin.perf', `Dernière lecture : ${perf.n} ralentissement${perf.n > 1 ? 's' : ''} (max ${perf.max} ms) — ${detail}`); } catch (_) {}
 }
 
 /* ---------- Vues : 1 page, ou 2 pages côte à côte en paysage ---------- */
@@ -384,6 +426,9 @@ function quickUnit(pages) {
    dépassée n'est plus dessinée inutilement. */
 const renderQueue = [];
 let rendering = false;
+let lastTouch = 0;
+const isCalm = () => pointers.size === 0 && !finishAnim && !drawing && performance.now() - lastTouch > 1200;
+const waitCalm = () => new Promise((res) => { const check = () => (isCalm() ? res() : setTimeout(check, 250)); check(); });
 
 function priority(u) {
   const d = u - state.u;
@@ -411,9 +456,12 @@ async function pumpRenders() {
   rendering = true;
   while (renderQueue.length) {
     renderQueue.sort((a, b) => priority(a.u) - priority(b.u));
+    // Les vues lointaines attendent que vous ne touchiez plus l'écran :
+    // un dessin en cours ne doit jamais retarder un changement de page
+    if (priority(renderQueue[0].u) > 2 && !isCalm()) { await waitCalm(); continue; }
     const job = renderQueue.shift();
     if (job.token !== state.docToken || !state.cache.has(job.key)) { job.reject(new Error('stale')); continue; }
-    try { job.resolve(await drawUnit(job)); } catch (e) { job.reject(e); }
+    try { job.resolve(await track('dessin d\'une page', () => drawUnit(job))); } catch (e) { job.reject(e); }
   }
   rendering = false;
 }
@@ -471,14 +519,18 @@ function fillSlot(slot, u) {
 }
 
 let prepareTimer = 0;
-function showPage() {
+function showPage() { return track('changement de page', showPageInner); }
+function showPageInner() {
   if (!state.pdf) return;
   const u = state.u;
   // Libère les vues éloignées pour économiser la mémoire
   const keepKeys = new Set();
   // On garde les 3 vues avant et après : les allers-retours ne redessinent rien
   for (let i = u - 3; i <= u + 3; i++) if (i >= 0 && i < state.units.length) keepKeys.add(cacheKey(i));
-  for (const k of state.cache.keys()) if (!keepKeys.has(k)) state.cache.delete(k);
+  for (const [k, pr] of state.cache) if (!keepKeys.has(k)) {
+    state.cache.delete(k);
+    pr.then((c) => { if (!c.isConnected) { c.width = 0; c.height = 0; } }).catch(() => {});   // libère la mémoire tout de suite
+  }
   fillSlot(state.slots[1], u);
   fillSlot(state.slots[2], u + 1);
   fillSlot(state.slots[0], u - 1);
@@ -601,7 +653,8 @@ function scheduleHires() {
   hires.timer = setTimeout(renderHires, 160);
 }
 
-async function renderHires() {
+async function renderHires() { return track('zoom net', renderHiresInner); }
+async function renderHiresInner() {
   const cur = state.slots[1].firstChild, size = canvasSize(state.slots[1]);
   if (!size || !state.pdf || !cur._parts) return;
   const gen = ++hires.gen, u = state.u, token = state.docToken, v = { z: view.z, L: view.L, T: view.T };
@@ -627,6 +680,7 @@ async function renderHires() {
   hires.tasks = [];
   const slot = state.slots[1];
   if (hires.box.parentNode !== slot) slot.insertBefore(hires.box, slot.querySelector('svg.annot'));
+  for (const old of hires.box.children) { old.width = 0; old.height = 0; }
   hires.box.replaceChildren(c);
   hires.box.style.transform = '';
   hires.shown = v;
@@ -721,6 +775,7 @@ function viewerPoint(x, y) {
 }
 
 els.viewer.addEventListener('pointerdown', (e) => {
+  lastTouch = performance.now();
   if (e.pointerType === 'pen') { if (!drawing) penDown(e); return; }
   if (penBusy()) return;          // paume posée pendant l'écriture : ignorée
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1188,7 +1243,8 @@ function drawPageGroup(g, n) {
   if (sel && sel.n === n) g.append(selectionRect());
 }
 // Calque d'annotations posé sur l'image d'une vue (1 ou 2 pages)
-function makeLayer(c) {
+function makeLayer(c) { return track('annotations', () => makeLayerInner(c)); }
+function makeLayerInner(c) {
   const svg = document.createElementNS(SVGNS, 'svg');
   svg.setAttribute('class', 'annot');
   const w = parseFloat(c.style.width), h = parseFloat(c.style.height);
