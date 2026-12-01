@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '18';
+const APP_VERSION = '19';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -444,7 +444,8 @@ async function drawUnit({ pdf, pages, W, H }) {
   let x = 0;
   for (let i = 0; i < pp.length; i++) {
     const vp = pp[i].getViewport({ scale: norm[i] * k, offsetX: x * k });
-    await pp[i].render({ canvasContext: ctx, viewport: vp, background: 'rgba(0,0,0,0)' }).promise;
+    // useRequestAnimationFrame : le dessin cède la main à chaque image, l'animation reste fluide
+    await pp[i].render({ canvasContext: ctx, viewport: vp, background: 'rgba(0,0,0,0)', useRequestAnimationFrame: true }).promise;
     parts.push({ n: pages[i], x: x * fit, s: norm[i] * fit });   // en px à l'écran (zoom 1)
     x += bases[i].width * norm[i];
     if (i < pp.length - 1) {          // fin trait gris entre deux pages
@@ -469,17 +470,24 @@ function fillSlot(slot, u) {
   }).catch((e) => { if (e.message !== 'stale') console.warn('rendu', label, e); });
 }
 
+let prepareTimer = 0;
 function showPage() {
   if (!state.pdf) return;
   const u = state.u;
   // Libère les vues éloignées pour économiser la mémoire
   const keepKeys = new Set();
-  for (let i = u - 1; i <= u + 2; i++) if (i >= 0 && i < state.units.length) keepKeys.add(cacheKey(i));
+  // On garde les 3 vues avant et après : les allers-retours ne redessinent rien
+  for (let i = u - 3; i <= u + 3; i++) if (i >= 0 && i < state.units.length) keepKeys.add(cacheKey(i));
   for (const k of state.cache.keys()) if (!keepKeys.has(k)) state.cache.delete(k);
   fillSlot(state.slots[1], u);
   fillSlot(state.slots[2], u + 1);
   fillSlot(state.slots[0], u - 1);
-  if (u + 2 < state.units.length) renderUnit(u + 2).catch(() => {});   // préparée à l'avance
+  // Vues plus lointaines : préparées seulement quand on ne tourne plus de page
+  clearTimeout(prepareTimer);
+  prepareTimer = setTimeout(() => {
+    if (state.u !== u || !state.pdf) return;
+    for (const i of [u + 2, u - 2, u + 3]) if (i >= 0 && i < state.units.length) renderUnit(i).catch(() => {});
+  }, 700);
   applyAll();
   updateNav();
   if (sel && !state.units[u].includes(sel.n)) clearSelection();
