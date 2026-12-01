@@ -1,6 +1,6 @@
 // Service worker de Lutrin : permet à l'app de fonctionner hors ligne.
 // IMPORTANT : à chaque nouvelle version de l'app, augmenter le numéro ci-dessous.
-const VERSION = 'lutrin-v20';
+const VERSION = 'lutrin-v21';
 
 // Fichiers indispensables (l'installation hors ligne échoue s'il en manque un)
 const REQUIRED = [

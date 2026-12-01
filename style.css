@@ -362,3 +362,11 @@ body.immersive #selBar { top: 12px; }
 }
 #pagesChanges span { flex: 1; color: var(--accent); font-weight: 600; }
 #pagesRestore { font-size: .9rem; }
+
+/* Bouton Sauvegarder : point quand des annotations ne sont pas encore dans le fichier */
+#btnSaveFile { position: relative; }
+#btnSaveFile.dirty::after {
+  content: ""; position: absolute; top: 9px; right: 9px; width: 9px; height: 9px; border-radius: 50%;
+  background: var(--accent); box-shadow: 0 0 0 2px var(--bg);
+}
+#btnSaveFile.busy { opacity: .4; }

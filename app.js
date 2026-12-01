@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '20';
+const APP_VERSION = '21';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -22,6 +22,7 @@ const els = {
   annotPanel: $('annotPanel'), annotColors: $('annotColors'), annotWidth: $('annotWidth'), annotWidthLabel: $('annotWidthLabel'),
   annotOpacity: $('annotOpacity'), opacityRow: $('opacityRow'), annotPreview: $('annotPreview'),
   annotFh: $('annotFh'), fhRow: $('fhRow'), annotTemp: $('annotTemp'),
+  btnSaveFile: $('btnSaveFile'),
   selBar: $('selBar'), selCount: $('selCount'), selDelete: $('selDelete'), selClose: $('selClose'),
   btnExport: $('btnExport'), exportDialog: $('exportDialog'), exportTitle: $('exportTitle'), exportName: $('exportName'),
   exportStatus: $('exportStatus'), exportDir: $('exportDir'), exportChangeDir: $('exportChangeDir'),
@@ -144,7 +145,21 @@ async function refreshLibrary() {
   }));
 }
 
-function pickFile() { els.fileInput.value = ''; els.fileInput.click(); }
+// Ouvre le sélecteur d'Android. Avec showOpenFilePicker, Lutrin garde un accès au fichier
+// d'origine, pour pouvoir y sauvegarder les annotations ensuite.
+async function pickFile() {
+  if ('showOpenFilePicker' in window) {
+    try {
+      const [h] = await window.showOpenFilePicker({ id: 'lutrin-open', types: [{ description: 'Partition PDF', accept: { 'application/pdf': ['.pdf'] } }] });
+      openFile(await h.getFile(), undefined, h);
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;     // choix annulé
+      console.warn('sélecteur', e);                  // sinon : sélecteur classique
+    }
+  }
+  els.fileInput.value = ''; els.fileInput.click();
+}
 els.btnOpenBig.onclick = pickFile;
 
 els.fileInput.onchange = () => {
@@ -153,16 +168,31 @@ els.fileInput.onchange = () => {
 };
 
 // Ouvre un fichier PDF (choisi, partagé ou ouvert avec Lutrin) et le garde dans la bibliothèque
-async function openFile(file, name = file.name) {
+async function openFile(file, name = file.name, handle = null) {
   try {
-    const buf = await file.arrayBuffer();
-    const id = await fingerprint(buf);
-    const old = await db.get('meta', id);
-    const meta = old || { id, name, lastPage: 1 };
+    let buf = await file.arrayBuffer();
+    const fp = await fingerprint(buf);
+    let meta = await db.get('meta', fp);
+    if (!meta) {
+      // Fichier déjà sauvegardé par Lutrin (annotations écrites dedans) : on rouvre sa partition
+      meta = (await db.all('meta')).find((m) => m.savedHash === fp) || null;
+      if (meta) buf = await (await db.get('files', meta.id)).arrayBuffer();
+    } else if (!(await db.get('files', fp))) await db.put('files', file, fp);
+    if (!meta) {
+      // Nouveau fichier : s'il contient des annotations Lutrin, elles redeviennent modifiables
+      const imported = await importLutrinAnnots(buf).catch((e) => { console.warn('import', e); return null; });
+      meta = { id: fp, name, lastPage: 1 };
+      if (imported) {
+        meta.savedHash = fp;
+        buf = imported.clean.buffer.slice(imported.clean.byteOffset, imported.clean.byteOffset + imported.clean.byteLength);
+        await db.put('annots', { pages: imported.pages }, fp);
+        await db.put('files', new Blob([buf], { type: 'application/pdf' }), fp);
+      } else await db.put('files', file, fp);
+    }
     meta.name = name || meta.name || 'partition.pdf';
     meta.lastOpened = Date.now();
-    await db.put('files', file, id);
     await db.put('meta', meta);
+    if (handle) await db.put('kv', handle, 'handle:' + meta.id).catch(() => {});
     await openDocument(meta, buf);
   } catch (e) {
     console.error(e);
@@ -248,6 +278,7 @@ async function openDocument(meta, buf) {
   buildUnits();
   setUnit(unitOf(Math.min(Math.max(1, meta.lastPage || 1), state.numPages)));
   updateSpreadMenu();
+  updateSaveButton();
   showPage();
 }
 
@@ -1520,14 +1551,14 @@ function pushUndo(entry) {
   h.undo.push(entry);
   if (h.undo.length > 300) h.undo.shift();
   h.redo = [];
-  if (!entry.temp) { annot.dirty = true; annotSaveSoon(); }
+  if (!entry.temp) { annot.dirty = true; annotSaveSoon(); markFileDirty(); }
   updateUndoButtons();
 }
 function applyChanges(entry, which) {
   clearSelection();
   const st = storeOf(entry.temp);
   for (const ch of entry.changes) { st[ch.n] = ch[which]; refreshPage(ch.n); }
-  if (!entry.temp) { annot.dirty = true; annotSaveSoon(); }
+  if (!entry.temp) { annot.dirty = true; annotSaveSoon(); markFileDirty(); }
   updateUndoButtons();
 }
 function undo() {
@@ -2016,7 +2047,15 @@ els.exportShare.onclick = async () => {
 };
 
 // Accès pour les tests automatiques
-window.__lutrin = { buildAnnotatedPdf, buildFromItems, detectTitle };
+window.__lutrin = {
+  buildAnnotatedPdf, buildFromItems, detectTitle,
+  simulateSave: async () => {      // comme « Sauvegarder », sans le sélecteur de fichier
+    const b = await buildPdfWithInk();
+    state.meta.savedHash = await fingerprint(b); state.meta.fileDirty = false;
+    await db.put('meta', state.meta); updateSaveButton();
+    return b;
+  },
+};
 
 els.btnExport.onclick = () => {
   if (!state.pdf) return;
@@ -2303,7 +2342,9 @@ async function applyArrangement() {
     // Version de secours (une seule est gardée)
     await db.put('kv', { meta: { ...old }, blob: oldBlob, annots: annot.strokes }, 'backup:' + newId);
     if (newId !== oldId) await db.del('kv', 'backup:' + oldId);
-    const meta = { ...old, id: newId, numPages: items.length, lastPage: 1, lastOpened: Date.now() };
+    const meta = { ...old, id: newId, numPages: items.length, lastPage: 1, lastOpened: Date.now(), fileDirty: true };
+    const fileHandle = await db.get('kv', 'handle:' + oldId).catch(() => null);
+    if (fileHandle && newId !== oldId) await db.put('kv', fileHandle, 'handle:' + newId);
     await db.put('files', new Blob([bytes], { type: 'application/pdf' }), newId);
     await db.put('annots', { pages: saved }, newId);
     await db.put('meta', meta);
@@ -2340,6 +2381,8 @@ async function restoreBackup() {
   await db.put('meta', { ...b.meta, lastOpened: Date.now() });
   if (b.meta.id !== curId) { await db.del('meta', curId); await db.del('files', curId); await db.del('annots', curId); }
   await db.del('kv', 'backup:' + curId);
+  const fileHandle = await db.get('kv', 'handle:' + curId).catch(() => null);
+  if (fileHandle && b.meta.id !== curId) await db.put('kv', fileHandle, 'handle:' + b.meta.id);
   annot.docId = null; annot.tmp = {};
   await openDocument(b.meta, await b.blob.arrayBuffer());
   resetDraft();
@@ -2348,13 +2391,159 @@ async function restoreBackup() {
 els.pagesRestore.onclick = restoreBackup;
 
 /* =====================================================================
+   Sauvegarde dans le fichier PDF d'origine (comme Xodo)
+   Les traits deviennent des annotations PDF standard « Ink », lisibles et
+   modifiables dans Xodo, Acrobat… Chacune garde aussi le trait Lutrin exact
+   (clé /LutrinStroke) : en rouvrant le fichier, Lutrin les rend modifiables.
+   ===================================================================== */
+const LUTRIN_NM = 'lutrin:';
+
+// PDF propre (sans annotations Lutrin) + annotations Ink pour les traits enregistrés
+async function buildPdfWithInk() {
+  const PDFLib = await loadPdfLib();
+  const { PDFName, PDFString, PDFArray } = PDFLib;
+  const src = await (await db.get('files', state.meta.id)).arrayBuffer();
+  const doc = await PDFLib.PDFDocument.load(src, { ignoreEncryption: true });
+  const ctx = doc.context;
+  const pages = doc.getPages();
+  let k = 0;
+  for (let i = 0; i < pages.length; i++) {
+    const strokes = annot.strokes[i + 1] || [];
+    if (!strokes.length) continue;
+    const vp = (await state.pdf.getPage(i + 1)).getViewport({ scale: 1 });
+    const page = pages[i];
+    let annots = page.node.lookup(PDFName.of('Annots'));
+    if (!(annots instanceof PDFArray)) { annots = ctx.obj([]); page.node.set(PDFName.of('Annots'), annots); }
+    for (const s of strokes) annots.push(ctx.register(inkAnnot(PDFLib, ctx, vp, s, `${LUTRIN_NM}${i + 1}:${k++}`)));
+  }
+  return doc.save({ useObjectStreams: false });   // annotations lisibles telles quelles (détection rapide à la réouverture)
+}
+
+function inkAnnot(PDFLib, ctx, vp, s, nm) {
+  const { PDFName, PDFString } = PDFLib;
+  const toPdf = (x, y) => vp.convertToPdfPoint(x, y);
+  const pts = [];
+  for (let i = 0; i < s.p.length; i += 2) pts.push(toPdf(s.p[i], s.p[i + 1]));
+  const outline = s.q ? freehandOutline(s, true).map(([x, y]) => toPdf(x, y)) : null;
+  const all = outline || pts;
+  const m = s.w / 2 + 1;
+  const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+  const rect = [Math.min(...xs) - m, Math.min(...ys) - m, Math.max(...xs) + m, Math.max(...ys) + m].map((v) => Math.round(v * 100) / 100);
+  const v = parseInt(s.c.slice(1), 16);
+  const rgb = [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255].map((x) => Math.round(x * 1000) / 1000);
+  // Apparence : ce que les lecteurs PDF affichent
+  const f = (n) => (Math.round(n * 100) / 100).toString();
+  let ops = 'q /GS0 gs ';
+  if (outline && outline.length > 2) {
+    ops += `${rgb.join(' ')} rg ${f(outline[0][0])} ${f(outline[0][1])} m `;
+    for (let i = 1; i < outline.length; i++) ops += `${f(outline[i][0])} ${f(outline[i][1])} l `;
+    ops += 'h f Q';
+  } else {
+    ops += `${rgb.join(' ')} RG ${f(s.w)} w 1 J 1 j ${f(pts[0][0])} ${f(pts[0][1])} m `;
+    for (let i = 1; i < pts.length; i++) ops += `${f(pts[i][0])} ${f(pts[i][1])} l `;
+    ops += 'S Q';
+  }
+  const gs = ctx.obj({ Type: 'ExtGState', CA: s.o, ca: s.o, BM: s.t === 'hl' ? 'Multiply' : 'Normal' });
+  const ap = ctx.stream(ops, { Type: 'XObject', Subtype: 'Form', BBox: rect, Resources: { ExtGState: { GS0: gs } } });
+  const apRef = ctx.register(ap);
+  const dict = ctx.obj({
+    Type: 'Annot', Subtype: 'Ink', Rect: rect, F: 4,
+    InkList: [pts.flat().map((n) => Math.round(n * 100) / 100)],
+    C: rgb, CA: s.o, BS: { W: s.w },
+    AP: { N: apRef },
+  });
+  dict.set(PDFName.of('NM'), PDFString.of(nm));
+  dict.set(PDFName.of('T'), PDFString.of('Lutrin'));
+  dict.set(PDFName.of('LutrinStroke'), PDFLib.PDFHexString.fromText(JSON.stringify(s)));   // hexadécimal : aucun caractère à échapper
+  return dict;
+}
+
+// Lit les annotations Lutrin d'un PDF : renvoie { pages, clean } (PDF sans elles), ou null s'il n'y en a pas
+async function importLutrinAnnots(buf) {
+  const head = new TextDecoder('latin1').decode(new Uint8Array(buf));
+  if (!head.includes('LutrinStroke')) return null;            // test rapide, sans analyser le PDF
+  const PDFLib = await loadPdfLib();
+  const { PDFName, PDFArray } = PDFLib;
+  const doc = await PDFLib.PDFDocument.load(buf.slice(0), { ignoreEncryption: true });
+  const pages = {};
+  let found = 0;
+  doc.getPages().forEach((page, i) => {
+    const annots = page.node.lookup(PDFName.of('Annots'));
+    if (!(annots instanceof PDFArray)) return;
+    const keep = [];
+    for (let j = 0; j < annots.size(); j++) {
+      const ref = annots.get(j);
+      const a = page.doc.context.lookup(ref);
+      const data = a && a.get && a.get(PDFName.of('LutrinStroke'));
+      if (data) {
+        try { (pages[i + 1] ||= []).push(JSON.parse(data.decodeText())); found++; } catch (_) {}
+      } else keep.push(ref);
+    }
+    page.node.set(PDFName.of('Annots'), page.doc.context.obj(keep));
+  });
+  if (!found) return null;
+  return { pages, clean: await doc.save() };
+}
+
+/* ---------- Bouton « Sauvegarder » ---------- */
+function markFileDirty() {
+  if (!state.meta || state.meta.fileDirty) return;
+  state.meta.fileDirty = true;
+  db.put('meta', state.meta);
+  updateSaveButton();
+}
+function updateSaveButton() {
+  els.btnSaveFile.classList.toggle('dirty', !!(state.meta && state.meta.fileDirty));
+}
+
+async function saveToFile() {
+  if (!state.pdf) return;
+  annotFlush();
+  let handle = await db.get('kv', 'handle:' + state.meta.id).catch(() => null);
+  try {
+    if (handle) {
+      let perm = await handle.queryPermission({ mode: 'readwrite' });
+      if (perm !== 'granted') perm = await handle.requestPermission({ mode: 'readwrite' });
+      if (perm !== 'granted') handle = null;
+    }
+    if (!handle) {
+      if (!('showOpenFilePicker' in window)) { toast('Sauvegarde dans le fichier non disponible sur cet appareil', 3000); return; }
+      const r = await ask('Où est ce fichier ?',
+        `Lutrin ne sait pas encore où se trouve « ${state.meta.name} ». Choisissez ce fichier PDF dans vos dossiers : Lutrin y enregistrera vos annotations (et s'en souviendra).`,
+        [{ label: 'Annuler', value: 'no', subtle: true }, { label: 'Choisir le fichier', value: 'yes', primary: true }]);
+      if (r !== 'yes') return;
+      [handle] = await window.showOpenFilePicker({ id: 'lutrin-open', types: [{ description: 'Partition PDF', accept: { 'application/pdf': ['.pdf'] } }] });
+      if ((await handle.requestPermission({ mode: 'readwrite' })) !== 'granted') throw new Error('Autorisation d\'écriture refusée');
+      await db.put('kv', handle, 'handle:' + state.meta.id);
+    }
+    els.btnSaveFile.classList.add('busy');
+    const bytes = await buildPdfWithInk();
+    const w = await handle.createWritable();
+    await w.write(bytes); await w.close();
+    state.meta.savedHash = await fingerprint(bytes);
+    state.meta.fileDirty = false;
+    await db.put('meta', state.meta);
+    updateSaveButton();
+    toast(`Annotations enregistrées dans « ${handle.name} »`, 2500);
+  } catch (e) {
+    if (e && e.name === 'AbortError') return;
+    console.error(e);
+    await ask('Échec de la sauvegarde', 'Le fichier n\'a pas pu être modifié : ' + (e.message || e) +
+      '\nVos annotations restent enregistrées dans Lutrin.', [{ label: 'OK', value: 'ok', primary: true }]);
+  } finally {
+    els.btnSaveFile.classList.remove('busy');
+  }
+}
+els.btnSaveFile.onclick = saveToFile;
+
+/* =====================================================================
    PDF reçus de l'extérieur
    ===================================================================== */
 // « Ouvrir avec → Lutrin » (si Chrome le permet sur cet appareil)
 if ('launchQueue' in window) {
   window.launchQueue.setConsumer(async (params) => {
     const handle = params.files && params.files[0];
-    if (handle) openFile(await handle.getFile());
+    if (handle) openFile(await handle.getFile(), undefined, handle);
   });
 }
 
