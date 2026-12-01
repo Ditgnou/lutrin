@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '16';
+const APP_VERSION = '17';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -32,9 +32,27 @@ const els = {
   pagesAdd: $('pagesAdd'), pagesAddInput: $('pagesAddInput'), pagesChanges: $('pagesChanges'),
   pagesApply: $('pagesApply'), pagesDiscard: $('pagesDiscard'), pagesRestore: $('pagesRestore'),
   dialog: $('dialog'), dialogTitle: $('dialogTitle'), dialogText: $('dialogText'), dialogButtons: $('dialogButtons'),
-  updateBanner: $('updateBanner'), version: $('version'),
+  updateBanner: $('updateBanner'), version: $('version'), offlineState: $('offlineState'),
 };
 els.version.textContent = 'version ' + APP_VERSION;
+
+// État hors ligne, affiché sous le numéro de version (aide au dépannage)
+async function showOfflineStatus() {
+  let text;
+  try {
+    const brands = navigator.userAgentData && navigator.userAgentData.brands
+      ? navigator.userAgentData.brands.filter((b) => !/not|chromium/i.test(b.brand)).map((b) => `${b.brand} ${b.version}`).join(', ')
+      : '';
+    const browser = brands || (navigator.userAgent.match(/(SamsungBrowser|EdgA|OPR|Firefox|Chrome)\/[\d]+/) || ['navigateur inconnu'])[0];
+    const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+    const cached = reg && reg.active && await caches.match('./index.html') && await caches.match('./lib/pdf.worker.min.mjs');
+    const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false;
+    text = (cached ? 'Hors ligne : prêt ✓' : 'Hors ligne : pas prêt ✗') + ' · ' + browser + (persisted ? ' · stockage protégé' : '');
+  } catch (e) { text = 'Hors ligne : état inconnu'; }
+  els.offlineState.textContent = text;
+}
+setTimeout(showOfflineStatus, 1500);
+if ('serviceWorker' in navigator) navigator.serviceWorker.ready.then(() => setTimeout(showOfflineStatus, 3000));
 
 /* =====================================================================
    Stockage local (IndexedDB) : les PDF ouverts sont gardés dans l'app
