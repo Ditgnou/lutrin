@@ -29,14 +29,18 @@ jobs:
             adb shell cat /sdcard/ui.xml | grep -o 'text="[^"]\{2,\}"' | head -25
             adb exec-out screencap -p > "ecran-$1.png"
           }
+          adb wait-for-device
+          until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; do sleep 3; done
+          sleep 20
           # Chrome sans écran de bienvenue
           adb shell am set-debug-app --persistent com.android.chrome
           adb shell "echo '_ --disable-fre --no-default-browser-check --no-first-run' > /data/local/tmp/chrome-command-line"
           adb shell am force-stop com.android.chrome
-          adb install -r Lutrin.apk
+          for k in 1 2 3 4 5; do adb install -r Lutrin.apk && break; sleep 10; done
+          adb shell pm list packages | grep lutrin
           adb push test.pdf /sdcard/Download/test.pdf
           adb shell content call --uri content://media/none --method scan_volume --arg external_primary || true
-          sleep 5
+          sleep 8
           ID=$(adb shell content query --uri content://media/external/file --projection _id:_display_name | grep "test.pdf" | sed -E 's/.*_id=([0-9]+).*/\1/' | head -1)
           echo "ID=$ID"
 
