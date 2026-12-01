@@ -28,6 +28,9 @@ jobs:
             adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
             adb shell cat /sdcard/ui.xml | grep -o 'text="[^"]\{2,\}"' | head -25
             adb exec-out screencap -p > "ecran-$1.png"
+            # Ce que Chrome affiche vraiment (pages et service workers)
+            adb forward tcp:9222 localabstract:chrome_devtools_remote >/dev/null 2>&1
+            curl -s --max-time 5 http://127.0.0.1:9222/json | grep -E '"(type|title|url)"' | sed 's/^ */  CHROME /'
           }
           adb wait-for-device
           until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; do sleep 3; done
@@ -46,7 +49,7 @@ jobs:
 
           # 1) en ligne, par l'icône : le site s'installe hors ligne
           adb shell monkey -p io.github.ditgnou.lutrin -c android.intent.category.LAUNCHER 1
-          sleep 25
+          sleep 45
           ecran 1-en-ligne-icone
           adb shell am force-stop com.android.chrome
           adb shell am force-stop io.github.ditgnou.lutrin
