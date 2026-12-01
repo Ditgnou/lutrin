@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '17';
+const APP_VERSION = '18';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -48,6 +48,17 @@ async function showOfflineStatus() {
     const cached = reg && reg.active && await caches.match('./index.html') && await caches.match('./lib/pdf.worker.min.mjs');
     const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false;
     text = (cached ? 'Hors ligne : prêt ✓' : 'Hors ligne : pas prêt ✗') + ' · ' + browser + (persisted ? ' · stockage protégé' : '');
+    if (!cached) {          // détail pour le dépannage
+      const sw = !reg ? 'aucun service worker' : reg.active ? 'actif' + (navigator.serviceWorker.controller ? '' : ' (ne contrôle pas la page)')
+        : reg.waiting ? 'en attente' : reg.installing ? 'installation en cours…' : 'inactif';
+      const names = (await caches.keys()).join(', ') || 'aucun cache';
+      let errs = '';
+      const d = await caches.match('install', { cacheName: 'lutrin-diag' }).catch(() => null);
+      if (d) { const j = await d.json(); if (j.errors && j.errors.length) errs = ' · échecs : ' + j.errors.join(' ; '); }
+      text += ` · SW : ${sw} · caches : ${names}${errs}`;
+      const w = reg && (reg.installing || reg.waiting);
+      if (w && !w._suivi) { w._suivi = true; w.addEventListener('statechange', () => setTimeout(showOfflineStatus, 500)); }
+    }
   } catch (e) { text = 'Hors ligne : état inconnu'; }
   els.offlineState.textContent = text;
 }

@@ -1,8 +1,9 @@
 // Service worker de Lutrin : permet à l'app de fonctionner hors ligne.
 // IMPORTANT : à chaque nouvelle version de l'app, augmenter le numéro ci-dessous.
-const VERSION = 'lutrin-v17';
+const VERSION = 'lutrin-v18';
 
-const ASSETS = [
+// Fichiers indispensables (l'installation hors ligne échoue s'il en manque un)
+const REQUIRED = [
   "./",
   "index.html",
   "style.css",
@@ -14,7 +15,11 @@ const ASSETS = [
   "icons/icon-192.png",
   "icons/icon-512.png",
   "icons/icon-maskable-512.png",
-  "icons/apple-touch-icon.png",
+  "icons/apple-touch-icon.png"
+];
+
+// Fichiers utiles mais pas indispensables (polices de secours de PDF.js)
+const OPTIONAL = [
   "lib/standard_fonts/FoxitDingbats.pfb",
   "lib/standard_fonts/FoxitFixed.pfb",
   "lib/standard_fonts/FoxitFixedBold.pfb",
@@ -33,15 +38,41 @@ const ASSETS = [
   "lib/standard_fonts/LiberationSans-Regular.ttf"
 ];
 
+// Télécharge un fichier depuis le serveur (jamais une copie gardée par le navigateur),
+// avec quelques nouvelles tentatives si la connexion est instable
+async function fetchFresh(url) {
+  let last = '';
+  for (let k = 0; k < 3; k++) {
+    try {
+      const r = await fetch(new Request(url, { cache: 'reload' }));
+      if (r.ok && !r.redirected) return r;
+      last = r.redirected ? 'redirection' : 'HTTP ' + r.status;
+    } catch (err) { last = err.message || String(err); }
+    await new Promise((res) => setTimeout(res, 1000 * (k + 1)));
+  }
+  throw new Error(url + ' (' + last + ')');
+}
+
 self.addEventListener('install', (e) => {
-  // { cache: 'reload' } : on prend les fichiers sur le serveur, jamais une copie
-  // gardée par le navigateur (sinon une mise à jour rapprochée récupère l'ancien code)
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' })))));
+  e.waitUntil((async () => {
+    const cache = await caches.open(VERSION);
+    const errors = [];
+    for (const u of REQUIRED) {
+      try { await cache.put(u, await fetchFresh(u)); } catch (err) { errors.push(err.message); }
+    }
+    for (const u of OPTIONAL) {
+      try { await cache.put(u, await fetchFresh(u)); } catch (_) { /* facultatif */ }
+    }
+    // Compte rendu lisible par l'app (affiché en bas de la bibliothèque)
+    const diag = await caches.open('lutrin-diag');
+    await diag.put('install', new Response(JSON.stringify({ version: VERSION, date: Date.now(), errors })));
+    if (errors.length) throw new Error(errors.join(' ; '));
+  })());
 });
 
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k !== VERSION) await caches.delete(k);
+    for (const k of await caches.keys()) if (k !== VERSION && k !== 'lutrin-diag' && k !== 'lutrin-inbox') await caches.delete(k);
     await self.clients.claim();
   })());
 });
