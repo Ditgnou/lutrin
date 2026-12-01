@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '21';
+const APP_VERSION = '22';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -2036,7 +2036,8 @@ els.exportShare.onclick = async () => {
     if (!navigator.canShare || !navigator.canShare({ files: [file] })) {
       els.exportStatus.textContent = 'Le partage n\'est pas disponible sur cet appareil.'; return;
     }
-    await navigator.share({ files: [file], title: file.name });
+    // Le titre sert d'objet au mail : sans « .pdf » (le fichier joint garde son extension)
+    await navigator.share({ files: [file], title: file.name.replace(/\.pdf$/i, '') });
     exportJob = null; els.exportDialog.hidden = true;
     if (!els.pagesView.hidden) history.back();
   } catch (e) {
