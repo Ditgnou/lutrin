@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '23';
+const APP_VERSION = '24';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -364,7 +364,7 @@ function measure() {
 
 /* ---------- Relevé des ralentissements (aide au dépannage) ----------
    Chaque blocage de plus de 50 ms est attribué à ce que Lutrin faisait à ce moment-là. */
-const perf = { acts: [], counts: {}, n: 0, max: 0, turns: 0, jank: 0, worst: 0 };
+const perf = { acts: [], counts: {}, n: 0, max: 0, turns: 0, jank: 0, worst: 0, swipes: 0, missed: 0 };
 function track(label, fn) {             // mesure une activité (synchrone ou non)
   const a = { label, t0: performance.now(), t1: Infinity };
   perf.acts.push(a); if (perf.acts.length > 60) perf.acts.shift();
@@ -392,7 +392,7 @@ try {
     }
   }).observe({ type: 'longtask' });
 } catch (_) { /* non disponible */ }
-function perfReset() { perf.counts = {}; perf.n = 0; perf.max = 0; perf.turns = 0; perf.jank = 0; perf.worst = 0; }
+function perfReset() { perf.counts = {}; perf.n = 0; perf.max = 0; perf.turns = 0; perf.jank = 0; perf.worst = 0; perf.swipes = 0; perf.missed = 0; }
 // Saccades : mesure l'intervalle entre deux images pendant qu'une page tourne
 function watchTurn() {
   const t0 = performance.now();
@@ -412,6 +412,7 @@ function perfSave() {
   if (!perf.n && !perf.turns) return;
   const detail = Object.entries(perf.counts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} : ${v}`).join(', ');
   const t = `Dernière lecture : ${perf.turns} pages tournées, ${perf.jank} saccadées` + (perf.jank ? ` (pire image ${perf.worst} ms)` : '') +
+    ` · ${perf.swipes} glissement${perf.swipes > 1 ? 's' : ''}, ${perf.missed} sans effet` +
     ` · ${perf.n} blocage${perf.n > 1 ? 's' : ''}` + (perf.n ? ` (max ${perf.max} ms) — ${detail}` : '');
   try { localStorage.setItem('lutrin.perf', t); } catch (_) {}
 }
@@ -814,7 +815,7 @@ const EDGE = 0.25;           // 25 % de largeur de chaque côté
 const DOUBLE_TAP_MS = 300;
 // Distance à parcourir pour tourner la page (volontairement assez grande,
 // pour ne pas tourner la page sans le vouloir)
-const swipeMin = () => Math.max(90, state.viewW * 0.15);        // page entière
+const swipeMin = () => Math.max(80, state.viewW * 0.12);        // page entière
 const panTurnMin = () => Math.max(150, state.viewW * 0.25);     // zoomé, au bord de la page
 
 // Dernier niveau de zoom utilisé, pour le double toucher
@@ -857,7 +858,7 @@ els.viewer.addEventListener('pointerdown', (e) => {
   const pw = size ? size.w * view.z : 0;
   gesture = {
     id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: performance.now(),
-    mode: null, dx: 0, vx: 0, lastX: e.clientX, lastT: performance.now(),
+    mode: null, dx: 0, vx: 0, lastX: e.clientX, lastT: performance.now(), hist: [[performance.now(), e.clientX]],
     L0: view.L, T0: view.T,
     edgeL: !size || pw <= state.viewW || view.L >= -1,                  // bord gauche visible
     edgeR: !size || pw <= state.viewW || view.L <= state.viewW - pw + 1, // bord droit visible
@@ -896,7 +897,11 @@ els.viewer.addEventListener('pointermove', (e) => {
     else if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) g.mode = 'turn';
   }
   const now = performance.now();
-  g.vx = (e.clientX - g.lastX) / Math.max(1, now - g.lastT);   // vitesse, pour reconnaître un petit coup rapide
+  // Vitesse du doigt sur les 100 dernières ms (le doigt ralentit souvent juste avant de se lever)
+  g.hist.push([now, e.clientX]);
+  while (g.hist.length > 2 && now - g.hist[0][0] > 100) g.hist.shift();
+  const [t0, x0] = g.hist[0];
+  g.vx = (e.clientX - x0) / Math.max(16, now - t0);
   g.lastX = e.clientX; g.lastT = now;
 
   if (g.mode === 'turn') {
@@ -938,10 +943,15 @@ function endPointer(e) {
   if (g.mode) {
     // Page entière : un coup rapide suffit. Zoomé : il faut tirer franchement au-delà du bord.
     const min = g.mode === 'pan' ? panTurnMin() : swipeMin();
-    const flick = g.mode === 'turn' && Math.abs(g.vx) > 0.8 && Math.abs(g.dx) > 50;
+    const flick = g.mode === 'turn' && Math.abs(g.vx) > 0.45 && Math.abs(g.dx) > 35;
+    if (g.mode === 'turn') perf.swipes++;
     if (g.dx <= -min || (flick && g.vx < 0 && g.dx < 0)) goTo(+1);
     else if (g.dx >= min || (flick && g.vx > 0 && g.dx > 0)) goTo(-1);
-    else if (g.dx) setStrip(0, true);
+    else if (g.dx) {
+      setStrip(0, true);
+      const atEnd = (g.dx > 0 && state.u === 0) || (g.dx < 0 && state.u === state.units.length - 1);
+      if (g.mode === 'turn' && !atEnd) { perf.missed++; perfSaveSoon(); }   // glissement sans effet
+    }
     return;
   }
 
