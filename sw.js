@@ -1,6 +1,6 @@
 // Service worker de Lutrin : permet à l'app de fonctionner hors ligne.
 // IMPORTANT : à chaque nouvelle version de l'app, augmenter le numéro ci-dessous.
-const VERSION = 'lutrin-v22';
+const VERSION = 'lutrin-v23';
 
 // Fichiers indispensables (l'installation hors ligne échoue s'il en manque un)
 const REQUIRED = [
@@ -53,21 +53,32 @@ async function fetchFresh(url) {
   throw new Error(url + ' (' + last + ')');
 }
 
+// Copie (ou recopie) les fichiers de Lutrin. Renvoie la liste des échecs.
+async function populate(onlyMissing) {
+  const cache = await caches.open(VERSION);
+  const errors = [];
+  for (const u of REQUIRED) {
+    if (onlyMissing && await cache.match(u)) continue;
+    try { await cache.put(u, await fetchFresh(u)); } catch (err) { errors.push(err.message); }
+  }
+  for (const u of OPTIONAL) {
+    if (onlyMissing && await cache.match(u)) continue;
+    try { await cache.put(u, await fetchFresh(u)); } catch (_) { /* facultatif */ }
+  }
+  // Compte rendu lisible par l'app (affiché en bas de la bibliothèque)
+  const diag = await caches.open('lutrin-diag');
+  await diag.put('install', new Response(JSON.stringify({ version: VERSION, date: Date.now(), errors })));
+  return errors;
+}
+async function missingFiles() {
+  const cache = await caches.open(VERSION);
+  const out = [];
+  for (const u of REQUIRED) if (!(await cache.match(u))) out.push(u);
+  return out;
+}
+
 self.addEventListener('install', (e) => {
-  e.waitUntil((async () => {
-    const cache = await caches.open(VERSION);
-    const errors = [];
-    for (const u of REQUIRED) {
-      try { await cache.put(u, await fetchFresh(u)); } catch (err) { errors.push(err.message); }
-    }
-    for (const u of OPTIONAL) {
-      try { await cache.put(u, await fetchFresh(u)); } catch (_) { /* facultatif */ }
-    }
-    // Compte rendu lisible par l'app (affiché en bas de la bibliothèque)
-    const diag = await caches.open('lutrin-diag');
-    await diag.put('install', new Response(JSON.stringify({ version: VERSION, date: Date.now(), errors })));
-    if (errors.length) throw new Error(errors.join(' ; '));
-  })());
+  e.waitUntil(populate(false).then((errors) => { if (errors.length) throw new Error(errors.join(' ; ')); }));
 });
 
 self.addEventListener('activate', (e) => {
@@ -77,7 +88,14 @@ self.addEventListener('activate', (e) => {
   })());
 });
 
-self.addEventListener('message', (e) => { if (e.data === 'skipWaiting') self.skipWaiting(); });
+self.addEventListener('message', (e) => {
+  if (e.data === 'skipWaiting') { self.skipWaiting(); return; }
+  const port = e.ports && e.ports[0];
+  if (!port) return;
+  // L'app demande l'état de la copie hors ligne, ou sa réparation
+  if (e.data === 'check') e.waitUntil(missingFiles().then((missing) => port.postMessage({ version: VERSION, missing })));
+  if (e.data === 'repair') e.waitUntil(populate(true).then(async (errors) => port.postMessage({ version: VERSION, errors, missing: await missingFiles() })));
+});
 
 // Fichiers servis depuis la mémoire de la tablette : l'app marche sans réseau.
 // Une nouvelle version s'installe en arrière-plan ; elle prend la main au
@@ -110,8 +128,8 @@ self.addEventListener('fetch', (e) => {
     if (hit) return hit;
     try {
       const res = await fetch(req);
-      // Fichiers complémentaires éventuels gardés au premier usage
-      if (res.ok && new URL(req.url).pathname.includes('/lib/')) cache.put(req, res.clone());
+      // Tout fichier de Lutrin chargé depuis Internet est (re)mis dans la copie hors ligne
+      if (res.ok && !res.redirected) cache.put(req, res.clone());   // la copie hors ligne se recomplète d'elle-même
       return res;
     } catch (err) {
       if (req.mode === 'navigate') return (await cache.match('index.html')) || Response.error();

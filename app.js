@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '22';
+const APP_VERSION = '23';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -38,6 +38,16 @@ const els = {
 els.version.textContent = 'version ' + APP_VERSION;
 
 // État hors ligne, affiché sous le numéro de version (aide au dépannage)
+// Pose une question au service worker (copie hors ligne) et attend sa réponse
+function askSW(sw, msg, ms = 4000) {
+  return new Promise((resolve) => {
+    const ch = new MessageChannel();
+    const t = setTimeout(() => resolve(null), ms);
+    ch.port1.onmessage = (e) => { clearTimeout(t); resolve(e.data); };
+    sw.postMessage(msg, [ch.port2]);
+  });
+}
+let repairTried = false;
 async function showOfflineStatus() {
   let text;
   try {
@@ -46,17 +56,28 @@ async function showOfflineStatus() {
       : '';
     const browser = brands || (navigator.userAgent.match(/(SamsungBrowser|EdgA|OPR|Firefox|Chrome)\/[\d]+/) || ['navigateur inconnu'])[0];
     const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
-    const cached = reg && reg.active && await caches.match('./index.html') && await caches.match('./lib/pdf.worker.min.mjs');
+    let state2 = reg && reg.active ? await askSW(reg.active, 'check') : null;
+    // Des fichiers manquent et Internet est là : réparation automatique
+    if (state2 && state2.missing.length && navigator.onLine && !repairTried) {
+      repairTried = true;
+      els.offlineState.textContent = `Hors ligne : réparation en cours (${state2.missing.length} fichiers manquants)…`;
+      state2 = (await askSW(reg.active, 'repair', 120000)) || state2;
+    }
+    const ready = !!(state2 && !state2.missing.length);
     const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false;
-    text = (cached ? 'Hors ligne : prêt ✓' : 'Hors ligne : pas prêt ✗') + ' · ' + browser + (persisted ? ' · stockage protégé' : '');
-    if (!cached) {          // détail pour le dépannage
+    let space = '';
+    if (navigator.storage && navigator.storage.estimate) {
+      const est = await navigator.storage.estimate();
+      space = ` · données : ${Math.round(est.usage / 1e6)} Mo`;
+    }
+    text = (ready ? 'Hors ligne : prêt ✓' : 'Hors ligne : pas prêt ✗') + ' · ' + browser + (persisted ? ' · stockage protégé' : '') + space;
+    if (!ready) {          // détail pour le dépannage
       const sw = !reg ? 'aucun service worker' : reg.active ? 'actif' + (navigator.serviceWorker.controller ? '' : ' (ne contrôle pas la page)')
         : reg.waiting ? 'en attente' : reg.installing ? 'installation en cours…' : 'inactif';
-      const names = (await caches.keys()).join(', ') || 'aucun cache';
-      let errs = '';
-      const d = await caches.match('install', { cacheName: 'lutrin-diag' }).catch(() => null);
-      if (d) { const j = await d.json(); if (j.errors && j.errors.length) errs = ' · échecs : ' + j.errors.join(' ; '); }
-      text += ` · SW : ${sw} · caches : ${names}${errs}`;
+      text += ` · SW : ${sw} · caches : ${(await caches.keys()).join(', ') || 'aucun'}`;
+      if (state2 && state2.missing.length) text += ` · ${state2.missing.length} fichiers manquants (${state2.missing.slice(0, 3).join(', ')}${state2.missing.length > 3 ? '…' : ''})`;
+      if (state2 && state2.errors && state2.errors.length) text += ' · échecs : ' + state2.errors.slice(0, 3).join(' ; ');
+      if (!navigator.onLine) text += ' · (réparation possible une fois connecté)';
       const w = reg && (reg.installing || reg.waiting);
       if (w && !w._suivi) { w._suivi = true; w.addEventListener('statechange', () => setTimeout(showOfflineStatus, 500)); }
     }
@@ -343,7 +364,7 @@ function measure() {
 
 /* ---------- Relevé des ralentissements (aide au dépannage) ----------
    Chaque blocage de plus de 50 ms est attribué à ce que Lutrin faisait à ce moment-là. */
-const perf = { acts: [], counts: {}, n: 0, max: 0 };
+const perf = { acts: [], counts: {}, n: 0, max: 0, turns: 0, jank: 0, worst: 0 };
 function track(label, fn) {             // mesure une activité (synchrone ou non)
   const a = { label, t0: performance.now(), t1: Infinity };
   perf.acts.push(a); if (perf.acts.length > 60) perf.acts.shift();
@@ -371,11 +392,28 @@ try {
     }
   }).observe({ type: 'longtask' });
 } catch (_) { /* non disponible */ }
-function perfReset() { perf.counts = {}; perf.n = 0; perf.max = 0; }
+function perfReset() { perf.counts = {}; perf.n = 0; perf.max = 0; perf.turns = 0; perf.jank = 0; perf.worst = 0; }
+// Saccades : mesure l'intervalle entre deux images pendant qu'une page tourne
+function watchTurn() {
+  const t0 = performance.now();
+  let last = t0, worst = 0;
+  const f = (t) => {
+    worst = Math.max(worst, t - last); last = t;
+    if (t - t0 < 500) { requestAnimationFrame(f); return; }
+    perf.turns++;
+    if (worst > 50) { perf.jank++; perf.worst = Math.max(perf.worst, Math.round(worst)); }
+    perfSaveSoon();
+  };
+  requestAnimationFrame(f);
+}
+let perfTimer = 0;
+function perfSaveSoon() { clearTimeout(perfTimer); perfTimer = setTimeout(perfSave, 2000); }
 function perfSave() {
-  if (!perf.n) { try { localStorage.removeItem('lutrin.perf'); } catch (_) {} return; }
+  if (!perf.n && !perf.turns) return;
   const detail = Object.entries(perf.counts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} : ${v}`).join(', ');
-  try { localStorage.setItem('lutrin.perf', `Dernière lecture : ${perf.n} ralentissement${perf.n > 1 ? 's' : ''} (max ${perf.max} ms) — ${detail}`); } catch (_) {}
+  const t = `Dernière lecture : ${perf.turns} pages tournées, ${perf.jank} saccadées` + (perf.jank ? ` (pire image ${perf.worst} ms)` : '') +
+    ` · ${perf.n} blocage${perf.n > 1 ? 's' : ''}` + (perf.n ? ` (max ${perf.max} ms) — ${detail}` : '');
+  try { localStorage.setItem('lutrin.perf', t); } catch (_) {}
 }
 
 /* ---------- Vues : 1 page, ou 2 pages côte à côte en paysage ---------- */
@@ -556,8 +594,8 @@ function showPageInner() {
   const u = state.u;
   // Libère les vues éloignées pour économiser la mémoire
   const keepKeys = new Set();
-  // On garde les 3 vues avant et après : les allers-retours ne redessinent rien
-  for (let i = u - 3; i <= u + 3; i++) if (i >= 0 && i < state.units.length) keepKeys.add(cacheKey(i));
+  // On garde 2 vues avant et après (compromis fluidité / mémoire graphique de la tablette)
+  for (let i = u - 2; i <= u + 2; i++) if (i >= 0 && i < state.units.length) keepKeys.add(cacheKey(i));
   for (const [k, pr] of state.cache) if (!keepKeys.has(k)) {
     state.cache.delete(k);
     pr.then((c) => { if (!c.isConnected) { c.width = 0; c.height = 0; } }).catch(() => {});   // libère la mémoire tout de suite
@@ -569,7 +607,7 @@ function showPageInner() {
   clearTimeout(prepareTimer);
   prepareTimer = setTimeout(() => {
     if (state.u !== u || !state.pdf) return;
-    for (const i of [u + 2, u - 2, u + 3]) if (i >= 0 && i < state.units.length) renderUnit(i).catch(() => {});
+    for (const i of [u + 2, u - 2]) if (i >= 0 && i < state.units.length) renderUnit(i).catch(() => {});
   }, 700);
   applyAll();
   updateNav();
@@ -730,6 +768,7 @@ function goTo(delta) {
   if (finishAnim) finishAnim();          // on enchaîne sans attendre la fin de l'animation
   const target = state.u + delta;
   if (target < 0 || target >= state.units.length) { setStrip(0, true); return; }
+  watchTurn();
   clearHires();
   setStrip(-delta * (state.viewW + GAP), true);
   const done = () => {
