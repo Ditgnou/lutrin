@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '24';
+const APP_VERSION = '25';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -16,7 +16,7 @@ const els = {
   docTitle: $('docTitle'), pageInfo: $('pageInfo'),
   viewer: $('viewer'), strip: $('strip'), toast: $('toast'),
   btnSlider: $('btnSlider'), navbar: $('navbar'), pageSlider: $('pageSlider'),
-  navNum: $('navNum'), navTotal: $('navTotal'), btnExitFull: $('btnExitFull'),
+  navNum: $('navNum'), navTotal: $('navTotal'), slidePreview: $('slidePreview'), pvPaper: $('pvPaper'), pvNum: $('pvNum'), btnExitFull: $('btnExitFull'),
   btnSpread: $('btnSpread'), spreadMenu: $('spreadMenu'),
   btnUndo: $('btnUndo'), btnRedo: $('btnRedo'), btnUndoFloat: $('btnUndoFloat'), btnPen: $('btnPen'), penDot: $('penDot'),
   annotPanel: $('annotPanel'), annotColors: $('annotColors'), annotWidth: $('annotWidth'), annotWidthLabel: $('annotWidthLabel'),
@@ -1044,15 +1044,73 @@ function updateNav() {
   els.navTotal.textContent = state.numPages;
 }
 
-let sliderTimer = 0;
+// Pendant qu'on fait glisser le curseur : aperçu de la page visée (comme dans Xodo).
+// La page affichée ne change qu'au moment où l'on lâche.
+const preview = { cache: new Map(), token: -1, want: 0, busy: false };
+
+function sliderPreview(n) {
+  if (preview.token !== state.docToken) { preview.cache.clear(); preview.token = state.docToken; }
+  preview.want = n;
+  els.slidePreview.hidden = false;
+  els.pvNum.textContent = n === state.page ? `${n} (page actuelle)` : `${n} / ${state.numPages}`;
+  // la carte suit le pouce du curseur
+  const r = els.pageSlider.getBoundingClientRect(), rr = els.reader.getBoundingClientRect();
+  const max = +els.pageSlider.max || 1, frac = max > 1 ? (n - 1) / (max - 1) : 0;
+  const x = r.left - rr.left + 14 + frac * (r.width - 28);
+  const w = els.slidePreview.offsetWidth || 170;
+  els.slidePreview.style.left = Math.max(8, Math.min(rr.width - w - 8, x - w / 2)) + 'px';
+  if (preview.cache.has(n)) els.pvPaper.replaceChildren(preview.cache.get(n));
+  else { els.pvPaper.replaceChildren(); drawPreviews(); }
+}
+
+async function drawPreviews() {
+  if (preview.busy) return;
+  preview.busy = true;
+  const token = state.docToken;
+  while (preview.want && !preview.cache.has(preview.want) && token === state.docToken && state.pdf) {
+    const n = preview.want;                      // seulement la dernière page demandée
+    try {
+      const page = await state.pdf.getPage(n);
+      const base = page.getViewport({ scale: 1 });
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const vp = page.getViewport({ scale: (150 / base.width) * dpr });
+      const c = document.createElement('canvas');
+      c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+      const ctx = c.getContext('2d', { alpha: false });
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      const box = document.createElement('div');
+      box.className = 'pv-page';
+      box.style.aspectRatio = `${base.width} / ${base.height}`;
+      const svg = document.createElementNS(SVGNS, 'svg');
+      svg.setAttribute('class', 'annot thumb-annot');
+      svg.setAttribute('viewBox', `0 0 ${base.width} ${base.height}`);
+      const it = { src: 'cur', page: n };
+      svg.append(...strokesOf(it, 'saved').map((st) => strokeEl(st)), ...strokesOf(it, 'tmp').map((st) => strokeEl(st)));
+      box.append(c, svg);
+      if (token !== state.docToken) break;
+      preview.cache.set(n, box);
+      if (preview.cache.size > 60) preview.cache.delete(preview.cache.keys().next().value);
+      if (preview.want === n && !els.slidePreview.hidden) els.pvPaper.replaceChildren(box);
+    } catch (e) { console.warn('aperçu', n, e); break; }
+  }
+  preview.busy = false;
+}
+
+function endSlide() {
+  els.slidePreview.hidden = true;
+  preview.want = 0;
+  goToPage(+els.pageSlider.value);
+}
 els.pageSlider.addEventListener('input', () => {
   const n = +els.pageSlider.value;
   els.navNum.textContent = n;
-  toast(`${n} / ${state.numPages}`, 700);
-  clearTimeout(sliderTimer);
-  sliderTimer = setTimeout(() => goToPage(n), 90);   // évite de tout redessiner à chaque cran
+  sliderPreview(n);
 });
-els.pageSlider.addEventListener('change', () => { clearTimeout(sliderTimer); goToPage(+els.pageSlider.value); });
+els.pageSlider.addEventListener('pointerdown', () => sliderPreview(+els.pageSlider.value));
+els.pageSlider.addEventListener('change', endSlide);
+els.pageSlider.addEventListener('pointerup', () => setTimeout(() => { if (!els.slidePreview.hidden) endSlide(); }, 50));
+els.pageSlider.addEventListener('pointercancel', () => { els.slidePreview.hidden = true; preview.want = 0; });
 
 // Clavier et pédales Bluetooth (qui envoient généralement flèches ou Page suiv./préc.)
 document.addEventListener('keydown', (e) => {
