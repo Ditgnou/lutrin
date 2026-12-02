@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '25';
+const APP_VERSION = '26';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -364,7 +364,7 @@ function measure() {
 
 /* ---------- Relevé des ralentissements (aide au dépannage) ----------
    Chaque blocage de plus de 50 ms est attribué à ce que Lutrin faisait à ce moment-là. */
-const perf = { acts: [], counts: {}, n: 0, max: 0, turns: 0, jank: 0, worst: 0, swipes: 0, missed: 0 };
+const perf = { acts: [], counts: {}, n: 0, max: 0, turns: 0, jank: 0, worst: 0, swipes: 0, missed: 0, waits: 0, lost: 0 };
 function track(label, fn) {             // mesure une activité (synchrone ou non)
   const a = { label, t0: performance.now(), t1: Infinity };
   perf.acts.push(a); if (perf.acts.length > 60) perf.acts.shift();
@@ -392,7 +392,7 @@ try {
     }
   }).observe({ type: 'longtask' });
 } catch (_) { /* non disponible */ }
-function perfReset() { perf.counts = {}; perf.n = 0; perf.max = 0; perf.turns = 0; perf.jank = 0; perf.worst = 0; perf.swipes = 0; perf.missed = 0; }
+function perfReset() { perf.counts = {}; perf.n = 0; perf.max = 0; perf.turns = 0; perf.jank = 0; perf.worst = 0; perf.swipes = 0; perf.missed = 0; perf.waits = 0; perf.lost = 0; }
 // Saccades : mesure l'intervalle entre deux images pendant qu'une page tourne
 function watchTurn() {
   const t0 = performance.now();
@@ -413,6 +413,7 @@ function perfSave() {
   const detail = Object.entries(perf.counts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} : ${v}`).join(', ');
   const t = `Dernière lecture : ${perf.turns} pages tournées, ${perf.jank} saccadées` + (perf.jank ? ` (pire image ${perf.worst} ms)` : '') +
     ` · ${perf.swipes} glissement${perf.swipes > 1 ? 's' : ''}, ${perf.missed} sans effet` +
+    ` · ${perf.waits} page${perf.waits > 1 ? 's' : ''} pas encore prête${perf.waits > 1 ? 's' : ''}` + (perf.lost ? ` · ${perf.lost} effacée${perf.lost > 1 ? 's' : ''} par Android` : '') +
     ` · ${perf.n} blocage${perf.n > 1 ? 's' : ''}` + (perf.n ? ` (max ${perf.max} ms) — ${detail}` : '');
   try { localStorage.setItem('lutrin.perf', t); } catch (_) {}
 }
@@ -497,7 +498,7 @@ function quickUnit(pages) {
 const renderQueue = [];
 let rendering = false;
 let lastTouch = 0;
-const isCalm = () => pointers.size === 0 && !finishAnim && !drawing && performance.now() - lastTouch > 1200;
+const isCalm = () => pointers.size === 0 && !finishAnim && !drawing && performance.now() - lastTouch > 400;
 const waitCalm = () => new Promise((res) => { const check = () => (isCalm() ? res() : setTimeout(check, 250)); check(); });
 
 function priority(u) {
@@ -528,7 +529,7 @@ async function pumpRenders() {
     renderQueue.sort((a, b) => priority(a.u) - priority(b.u));
     // Les vues lointaines attendent que vous ne touchiez plus l'écran :
     // un dessin en cours ne doit jamais retarder un changement de page
-    if (priority(renderQueue[0].u) > 2 && !isCalm()) { await waitCalm(); continue; }
+    if (priority(renderQueue[0].u) > 3 && !isCalm()) { await waitCalm(); continue; }
     const job = renderQueue.shift();
     if (job.token !== state.docToken || !state.cache.has(job.key)) { job.reject(new Error('stale')); continue; }
     try { job.resolve(await track('dessin d\'une page', () => drawUnit(job))); } catch (e) { job.reject(e); }
@@ -572,6 +573,7 @@ async function drawUnit({ pdf, pages, W, H }) {
     }
   }
   c._parts = parts;
+  c.addEventListener('contextrestored', () => redrawLost(c));
   return c;
 }
 
@@ -583,9 +585,48 @@ function fillSlot(slot, u) {
   slot.dataset.unit = label;
   if (!keep) slot.replaceChildren();
   if (!label) return;
+  if (!keep) placeholderFor(slot, u, label);
   renderUnit(u).then((c) => {
     if (slot.dataset.unit === label && c.parentNode !== slot) { setSlotCanvas(slot, c); applyAll(); }
   }).catch((e) => { if (e.message !== 'stale') console.warn('rendu', label, e); });
+}
+
+// Feuille blanche aux bonnes dimensions pendant que la page se dessine
+// (avec la miniature du curseur en flou si elle est déjà connue)
+async function placeholderFor(slot, u, label) {
+  const pages = state.units[u], token = state.docToken;
+  let pp;
+  try { pp = await Promise.all(pages.map((n) => state.pdf.getPage(n))); } catch (_) { return; }
+  if (token !== state.docToken || slot.dataset.unit !== label || slot.firstChild) return;   // la page est arrivée entre-temps
+  const bases = pp.map((pg) => pg.getViewport({ scale: 1 }));
+  const H0 = Math.max(...bases.map((b) => b.height));
+  const ws = bases.map((b) => b.width * H0 / b.height), TW = ws.reduce((a, b) => a + b, 0);
+  const fit = Math.min(state.viewW / TW, state.viewH / H0);
+  const d = document.createElement('div');
+  d.className = 'ph';
+  d.dataset.unit = label; d.dataset.temp = '1';
+  d.style.width = Math.floor(TW * fit) + 'px'; d.style.height = Math.floor(H0 * fit) + 'px';
+  pages.forEach((n, i) => {
+    const box = preview.cache.get(n), src = box && box.querySelector('canvas');
+    if (!src) return;
+    const c = document.createElement('canvas');
+    c.width = src.width; c.height = src.height;
+    c.getContext('2d').drawImage(src, 0, 0);
+    c.style.left = (ws.slice(0, i).reduce((a, b) => a + b, 0) / TW * 100) + '%';
+    c.style.width = (ws[i] / TW * 100) + '%';
+    d.append(c);
+  });
+  slot.replaceChildren(d);
+  if (slot === state.slots[1]) { perf.waits++; perfSaveSoon(); }
+  applyAll();
+}
+
+// Si Android efface une page dessinée (manque de mémoire graphique), on la redessine
+async function redrawLost(c) {
+  for (const [k, pr] of [...state.cache]) { try { if ((await pr) === c) state.cache.delete(k); } catch (_) {} }
+  for (const sl of state.slots) if (sl.firstChild === c) delete sl.dataset.unit;
+  perf.lost++; perfSaveSoon();
+  showPage();
 }
 
 let prepareTimer = 0;

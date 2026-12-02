@@ -382,3 +382,13 @@ body.immersive #selBar { top: 12px; }
 #pvPaper canvas { display: block; width: 100%; height: 100%; }
 #pvPaper svg.thumb-annot { left: 0; top: 0; width: 100%; height: 100%; }
 #pvNum { font-variant-numeric: tabular-nums; font-weight: 600; }
+
+/* Feuille blanche pendant qu'une page se dessine */
+.slot .ph { position: relative; background: #fff; box-shadow: 0 2px 12px rgba(0,0,0,.35); transform-origin: 0 0; overflow: hidden; }
+.slot .ph canvas { position: absolute; top: 0; height: 100%; filter: blur(2px); opacity: .85; box-shadow: none; }
+.slot .ph::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 34px; height: 34px; margin: -17px;
+  border-radius: 50%; border: 3px solid rgba(0,0,0,.12); border-top-color: var(--accent);
+  animation: tourne .9s linear infinite;
+}
+@keyframes tourne { to { transform: rotate(360deg); } }
