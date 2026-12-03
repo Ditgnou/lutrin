@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '26';
+const APP_VERSION = '27';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -501,9 +501,12 @@ let lastTouch = 0;
 const isCalm = () => pointers.size === 0 && !finishAnim && !drawing && performance.now() - lastTouch > 400;
 const waitCalm = () => new Promise((res) => { const check = () => (isCalm() ? res() : setTimeout(check, 250)); check(); });
 
+// Ordre de préparation : page actuelle, suivante, celle d'après, précédente, puis le reste.
+// Les 4 premières sont dessinées tout de suite ; les autres quand on ne touche plus l'écran.
 function priority(u) {
   const d = u - state.u;
-  return d >= 0 ? d * 2 : -d * 2 + 1;    // on privilégie le sens de lecture
+  if (d >= 0) return d <= 2 ? d : 2 * d;
+  return 2 - d;                            // précédente : 3, avant-précédente : 4…
 }
 
 function cacheKey(u) { return `${unitLabel(u)}@${state.viewW}x${state.viewH}`; }
@@ -617,7 +620,7 @@ async function placeholderFor(slot, u, label) {
     d.append(c);
   });
   slot.replaceChildren(d);
-  if (slot === state.slots[1]) { perf.waits++; perfSaveSoon(); }
+  if (slot === state.slots[1] && perf.turns > 0) { perf.waits++; perfSaveSoon(); }   // la page d'ouverture ne compte pas
   applyAll();
 }
 
@@ -649,8 +652,9 @@ function showPageInner() {
   clearTimeout(prepareTimer);
   prepareTimer = setTimeout(() => {
     if (state.u !== u || !state.pdf) return;
-    for (const i of [u + 2, u - 2]) if (i >= 0 && i < state.units.length) renderUnit(i).catch(() => {});
+    if (u - 2 >= 0) renderUnit(u - 2).catch(() => {});
   }, 700);
+  if (u + 2 < state.units.length) renderUnit(u + 2).catch(() => {});   // celle d'après : tout de suite
   applyAll();
   updateNav();
   if (sel && !state.units[u].includes(sel.n)) clearSelection();
