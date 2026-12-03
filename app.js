@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '27';
+const APP_VERSION = '28';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -258,6 +258,8 @@ for (let i = -1; i <= 1; i++) {
   els.strip.append(s);
   state.slots.push(s);
 }
+state.slots.forEach((sl, i) => { sl.dataset.pos = ['prev', 'cur', 'next'][i]; });
+els.strip.classList.add('idle');
 
 async function openDocument(meta, buf) {
   if (state.pdf && hasTemp()) await resolveTemp(false);   // autre partition ouverte pendant le mode temporaire
@@ -804,10 +806,20 @@ async function renderHiresInner() {
 /* ---------- Changement de page avec animation ---------- */
 let finishAnim = null;     // si une animation est en cours : fonction pour la terminer tout de suite
 
+// Au repos, les pages voisines sont rangées SOUS la page actuelle (cachées mais dans l'écran) :
+// la carte graphique les affiche déjà, elles sont prêtes dès que le doigt bouge (plus d'écran gris).
+let idleTimer = 0;
 function setStrip(px, animate) {
+  clearTimeout(idleTimer);
+  if (px === 0 && !animate) els.strip.classList.add('idle');
+  else {
+    els.strip.classList.remove('idle');
+    if (px === 0) idleTimer = setTimeout(() => els.strip.classList.add('idle'), 260);   // après le retour en place
+  }
   els.strip.classList.toggle('anim', !!animate);
   els.strip.style.transform = `translate3d(${px}px,0,0)`;
 }
+function markSlots() { state.slots.forEach((sl, i) => { sl.dataset.pos = ['prev', 'cur', 'next'][i]; }); }
 
 function goTo(delta) {
   if (!state.pdf) return;
@@ -826,6 +838,7 @@ function goTo(delta) {
     if (delta > 0) state.slots.push(state.slots.shift());
     else state.slots.unshift(state.slots.pop());
     state.slots.forEach((s, i) => { s.style.left = `calc(${(i - 1) * 100}% + ${(i - 1) * GAP}px)`; });
+    markSlots();
     if (view.z > 1.01) view.pending = delta > 0 ? 'next' : 'prev';
     setStrip(0, false);
     setUnit(target);

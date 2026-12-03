@@ -392,3 +392,8 @@ body.immersive #selBar { top: 12px; }
   animation: tourne .9s linear infinite;
 }
 @keyframes tourne { to { transform: rotate(360deg); } }
+
+/* Pages voisines rangées sous la page actuelle quand on ne touche pas l'écran */
+#strip.idle .slot[data-pos="prev"], #strip.idle .slot[data-pos="next"] { left: 0 !important; }
+.slot[data-pos="cur"] { z-index: 1; background: var(--viewer-bg); }
+body.immersive .slot[data-pos="cur"] { background: #000; }
