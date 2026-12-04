@@ -1,6 +1,6 @@
 // Service worker de Lutrin : permet à l'app de fonctionner hors ligne.
 // IMPORTANT : à chaque nouvelle version de l'app, augmenter le numéro ci-dessous.
-const VERSION = 'lutrin-v28';
+const VERSION = 'lutrin-v29';
 
 // Fichiers indispensables (l'installation hors ligne échoue s'il en manque un)
 const REQUIRED = [
@@ -83,7 +83,9 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k !== VERSION && k !== 'lutrin-diag' && k !== 'lutrin-inbox') await caches.delete(k);
+    // ditgnou.github.io héberge plusieurs applis qui partagent la même mémoire :
+    // on n'efface que les anciennes versions de Lutrin, jamais les copies des autres applis.
+    for (const k of await caches.keys()) if (/^lutrin-v\d+$/.test(k) && k !== VERSION) await caches.delete(k);
     await self.clients.claim();
   })());
 });
