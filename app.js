@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '29';
+const APP_VERSION = '30';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -1188,8 +1188,7 @@ function setImmersive(on) {
       document.exitFullscreen().catch(() => {});
     }
   } catch (_) { /* plein écran non disponible : on masque quand même les barres */ }
-  if (on) toast('Pour quitter le plein écran : touchez le centre de la page', 2500);
-  else els.btnExitFull.classList.remove('show');
+  if (!on) els.btnExitFull.classList.remove('show');
 }
 els.btnFull.onclick = () => setImmersive(true);
 
