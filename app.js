@@ -843,7 +843,6 @@ function goTo(delta) {
     setStrip(0, false);
     setUnit(target);
     showPage();
-    if (document.body.classList.contains('immersive')) toast(`${unitLabel(state.u)} / ${state.numPages}`);
   };
   finishAnim = done;
   const fallback = setTimeout(done, 350);
