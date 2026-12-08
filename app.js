@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '32';
+const APP_VERSION = '33';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -33,7 +33,7 @@ const els = {
   pagesAdd: $('pagesAdd'), pagesAddInput: $('pagesAddInput'), pagesChanges: $('pagesChanges'),
   pagesApply: $('pagesApply'), pagesDiscard: $('pagesDiscard'), pagesRestore: $('pagesRestore'),
   dialog: $('dialog'), dialogTitle: $('dialogTitle'), dialogText: $('dialogText'), dialogButtons: $('dialogButtons'),
-  updateBanner: $('updateBanner'), version: $('version'), offlineHint: $('offlineHint'), offlineState: $('offlineState'),
+  updateBanner: $('updateBanner'), version: $('version'), offlineHint: $('offlineHint'), offlineWhy: $('offlineWhy'), offlineState: $('offlineState'),
 };
 els.version.textContent = 'version ' + APP_VERSION;
 
@@ -2730,9 +2730,24 @@ async function openSharedFile() {
 
 // Hors ligne, Chrome ouvre Lutrin comme une simple page (barre d'adresse en haut) et ne lui
 // transmet pas le PDF d'« Ouvrir avec » : on explique quoi faire.
-function updateOfflineHint() {
+// Le message n'apparaît que si Lutrin est ouvert en simple page (barre d'adresse) ET sans Internet.
+// Un Wi-Fi connecté mais sans Internet se croit « en ligne » : on teste vraiment l'accès au site.
+async function internetOk() {
+  if (!navigator.onLine) return false;
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 4000);
+    await fetch('./manifest.webmanifest?verif=' + Date.now(), { cache: 'no-store', signal: ctrl.signal, headers: { 'X-Lutrin-Verif': '1' } });
+    clearTimeout(t);
+    return true;
+  } catch (_) { return false; }
+}
+async function updateOfflineHint() {
   const browserMode = window.matchMedia('(display-mode: browser)').matches;
-  els.offlineHint.hidden = navigator.onLine || !browserMode;
+  if (!browserMode) { els.offlineHint.hidden = true; return; }
+  const ok = await internetOk();
+  els.offlineWhy.textContent = navigator.onLine ? 'le Wi-Fi est connecté mais n\'a pas accès à Internet.' : 'la tablette est hors connexion.';
+  els.offlineHint.hidden = ok;
 }
 window.addEventListener('online', updateOfflineHint);
 window.addEventListener('offline', updateOfflineHint);

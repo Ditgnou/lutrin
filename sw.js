@@ -1,6 +1,6 @@
 // Service worker de Lutrin : permet à l'app de fonctionner hors ligne.
 // IMPORTANT : à chaque nouvelle version de l'app, augmenter le numéro ci-dessous.
-const VERSION = 'lutrin-v32';
+const VERSION = 'lutrin-v33';
 
 // Fichiers indispensables (l'installation hors ligne échoue s'il en manque un)
 const REQUIRED = [
@@ -124,6 +124,7 @@ self.addEventListener('fetch', (e) => {
   }
 
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+  if (req.headers.get('X-Lutrin-Verif')) return;   // test d'accès à Internet : toujours le réseau
   e.respondWith((async () => {
     const cache = await caches.open(VERSION);
     const hit = await cache.match(req, { ignoreSearch: true });
