@@ -47,31 +47,31 @@ jobs:
           ID=$(adb shell content query --uri content://media/external/file --projection _id:_display_name | grep "test.pdf" | sed -E 's/.*_id=([0-9]+).*/\1/' | head -1)
           echo "ID=$ID"
 
-          # 1) en ligne, par l'icône : le site s'installe hors ligne
+          ouvrir_avec() {   # ouvre test.pdf avec Lutrin, comme « Ouvrir avec »
+            adb shell am force-stop com.android.chrome; adb shell am force-stop io.github.ditgnou.lutrin
+            adb shell am start -a android.intent.action.VIEW -t application/pdf \
+              -d "content://media/external/file/$ID" --grant-read-uri-permission -n io.github.ditgnou.lutrin/.FileHandlingActivity0
+            ecran "$1"
+          }
+
+          # 0) en ligne : Lutrin s'installe hors ligne et Chrome vérifie l'APK
           adb shell monkey -p io.github.ditgnou.lutrin -c android.intent.category.LAUNCHER 1
           sleep 45
-          ecran 1-en-ligne-icone
-          adb shell am force-stop com.android.chrome
-          adb shell am force-stop io.github.ditgnou.lutrin
+          ecran 0-en-ligne-icone
+          ouvrir_avec 1-en-ligne-ouvrir-avec
 
-          # 2) coupure du réseau
-          adb shell cmd connectivity airplane-mode enable || adb shell settings put global airplane_mode_on 1
-          adb shell svc wifi disable; adb shell svc data disable
-          sleep 5
+          # 2) mode avion
+          adb shell cmd connectivity airplane-mode enable
+          sleep 8
+          ouvrir_avec 2-mode-avion-ouvrir-avec
+          adb shell cmd connectivity airplane-mode disable
+          sleep 15
 
-          # 3) hors ligne, par l'icône
-          adb shell monkey -p io.github.ditgnou.lutrin -c android.intent.category.LAUNCHER 1
-          ecran 2-hors-ligne-icone
-          adb shell am force-stop com.android.chrome
-          adb shell am force-stop io.github.ditgnou.lutrin
-
-          # 4) hors ligne, « Ouvrir avec »
-          adb logcat -c
-          adb shell am start -a android.intent.action.VIEW -t application/pdf \
-            -d "content://media/external/file/$ID" --grant-read-uri-permission -n io.github.ditgnou.lutrin/.FileHandlingActivity0
-          ecran 3-hors-ligne-ouvrir-avec
-          echo "===== JOURNAL ====="
-          adb logcat -d | grep -iE "chromium|cr_|TrustedWeb|browserhelper|net::|offline|lutrin" | grep -v "ApkAssets" | tail -60
+          # 3) Wi-Fi connecté mais sans Internet (DNS inaccessible)
+          adb shell settings put global private_dns_mode hostname
+          adb shell settings put global private_dns_specifier dns-inexistant.invalid
+          sleep 15
+          ouvrir_avec 3-wifi-sans-internet-ouvrir-avec
           exit 0
           SCRIPT
 
