@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '30';
+const APP_VERSION = '31';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -33,7 +33,7 @@ const els = {
   pagesAdd: $('pagesAdd'), pagesAddInput: $('pagesAddInput'), pagesChanges: $('pagesChanges'),
   pagesApply: $('pagesApply'), pagesDiscard: $('pagesDiscard'), pagesRestore: $('pagesRestore'),
   dialog: $('dialog'), dialogTitle: $('dialogTitle'), dialogText: $('dialogText'), dialogButtons: $('dialogButtons'),
-  updateBanner: $('updateBanner'), version: $('version'), offlineState: $('offlineState'),
+  updateBanner: $('updateBanner'), version: $('version'), offlineHint: $('offlineHint'), offlineState: $('offlineState'),
 };
 els.version.textContent = 'version ' + APP_VERSION;
 
@@ -2725,6 +2725,16 @@ async function openSharedFile() {
     openFile(new File([blob], name, { type: 'application/pdf' }));
   } catch (e) { console.warn(e); }
 }
+
+// Hors ligne, Chrome ouvre Lutrin comme une simple page (barre d'adresse en haut) et ne lui
+// transmet pas le PDF d'« Ouvrir avec » : on explique quoi faire.
+function updateOfflineHint() {
+  const browserMode = window.matchMedia('(display-mode: browser)').matches;
+  els.offlineHint.hidden = navigator.onLine || !browserMode;
+}
+window.addEventListener('online', updateOfflineHint);
+window.addEventListener('offline', updateOfflineHint);
+updateOfflineHint();
 
 refreshLibrary();
 openSharedFile();
