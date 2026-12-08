@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '31';
+const APP_VERSION = '32';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -272,6 +272,7 @@ async function openDocument(meta, buf) {
 
   showReader(true);
   els.docTitle.textContent = meta.name.replace(/\.pdf$/i, '');
+  document.title = 'Lutrin – ' + els.docTitle.textContent;
   els.pageInfo.textContent = '';
   els.viewer.classList.add('loading');
 
@@ -326,6 +327,7 @@ function showReader(on) {
     state.slots.forEach((s) => s.replaceChildren());
     refreshLibrary();
     showOfflineStatus();
+    document.title = 'Lutrin';
   }
 }
 
