@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '35';
+const APP_VERSION = '36';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -2710,7 +2710,9 @@ let launchQueueDelivered = false;
 if ('launchQueue' in window) {
   window.launchQueue.setConsumer(async (params) => {
     const handle = params.files && params.files[0];
-    if (handle) { launchQueueDelivered = true; openFile(await handle.getFile(), undefined, handle); }
+    // (interrupteur réservé aux tests automatiques : ignore la méthode de Chrome pour vérifier le serveur local)
+    let ignore = false; try { ignore = localStorage.getItem('lutrin.test.nolq') === '1'; } catch (_) {}
+    if (handle && !ignore) { launchQueueDelivered = true; window.__lutrinSource = 'Chrome (launchQueue)'; openFile(await handle.getFile(), undefined, handle); }
   });
 }
 
@@ -2733,6 +2735,7 @@ async function openFromLocalServer() {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const blob = await res.blob();
     const name = decodeURIComponent(url.pathname.split('/').pop() || 'partition.pdf');
+    window.__lutrinSource = 'serveur local (' + Math.round(blob.size / 1024) + ' Ko)';
     await openFile(new File([blob], name, { type: 'application/pdf' }));
   } catch (e) {
     console.warn('PDF local', e);

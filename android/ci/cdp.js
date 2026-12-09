@@ -9,6 +9,7 @@ const EXPR = `JSON.stringify({
   page: document.getElementById('pageInfo').textContent,
   canvas: document.querySelectorAll('.slot canvas').length,
   version: (document.getElementById('version') || {}).textContent,
+  source: window.__lutrinSource || '',
   dialogue: document.getElementById('dialog').hidden ? '' : document.getElementById('dialogTitle').textContent,
   url: location.href })`;
 
@@ -26,6 +27,7 @@ const SONDE = (url) => `(async () => {
 
 (async () => {
   const sonde = process.argv[2] === 'sonde' ? process.argv[3] : null;
+  const evalExpr = process.argv[2] === 'eval' ? process.argv[3] : null;
   let list;
   try { list = JSON.parse(await get('http://127.0.0.1:9222/json')); } catch (e) { console.log(JSON.stringify({ erreur: 'devtools injoignable' })); return; }
   const pg = list.find((x) => x.type === 'page' && x.url.includes('ditgnou.github.io/lutrin'));
@@ -34,7 +36,7 @@ const SONDE = (url) => `(async () => {
   const msgs = [];
   const timer = setTimeout(() => { console.log(JSON.stringify({ erreur: 'délai', messages: msgs })); process.exit(0); }, 40000);
   const send = (id, method, params = {}) => ws.send(JSON.stringify({ id, method, params }));
-  ws.on('open', () => { send(10, 'Log.enable'); send(11, 'Runtime.enable'); setTimeout(() => send(1, 'Runtime.evaluate', { expression: sonde ? SONDE(sonde) : EXPR, returnByValue: true, awaitPromise: true }), 1200); });
+  ws.on('open', () => { send(10, 'Log.enable'); send(11, 'Runtime.enable'); setTimeout(() => send(1, 'Runtime.evaluate', { expression: sonde ? SONDE(sonde) : evalExpr ? evalExpr : EXPR, returnByValue: true, awaitPromise: true }), 1200); });
   ws.on('message', (m) => {
     const r = JSON.parse(m);
     if (r.method === 'Log.entryAdded' && r.params.entry.level !== 'verbose') msgs.push('[' + r.params.entry.source + '/' + r.params.entry.level + '] ' + String(r.params.entry.text).slice(0, 300));

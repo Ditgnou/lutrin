@@ -62,6 +62,8 @@ open_with() {           # $1 = nom du scénario ; renvoie 0 si la partition s'es
     adb shell dumpsys activity activities | grep -E "topResumedActivity" | head -2
   done
   echo "ÉTAT   [$name] : $s"
+  [ -n "$FLAGGED" ] && LAST_SOURCES="$LAST_SOURCES
+$(echo "$s" | grep -o '"source":"[^"]*"')"
   if [ $ok -ne 0 ]; then       # diagnostic : refait la requête depuis la page et rapporte l'erreur de Chrome
     local url; url=$(adb logcat -d | grep "PDF publié" | tail -1 | sed -E 's/.*PDF publié : //' | tr -d '\r')
     echo "adresse locale : ${url%/*}/<nom>"
@@ -92,6 +94,10 @@ open_with "B en ligne, application reconnue"
 
 [ "$ONLY" = "B" ] && { echo "(diagnostic rapide : arrêt après B)"; exit 0; }
 
+log "Interrupteur de test : à partir d'ici Lutrin ignore la méthode de Chrome (launchQueue) et ne peut recevoir le PDF que du SERVEUR LOCAL de l'application"
+(cd android/ci && node cdp.js eval "localStorage.setItem('lutrin.test.nolq','1'), 'ok'")
+FLAGGED=1; LAST_SOURCES=""
+
 log "C. REDÉMARRAGE de la tablette puis MODE AVION : Ouvrir avec (application reconnue) — le cas réel"
 adb reboot
 wait_boot; chrome_flags; network_off
@@ -115,5 +121,8 @@ echo "C (reconnue, redémarrage + avion)            : $([ $C -eq 0 ] && echo ouv
 echo "D (non reconnue, avion)                      : $([ $D -eq 0 ] && echo ouverte || echo NON ouverte)"
 echo "E (non reconnue, redémarrage + avion)        : $([ $E -eq 0 ] && echo ouverte || echo NON ouverte)"
 # Le serveur local doit ouvrir la partition même quand Chrome ne reconnaît pas l'application
-[ $D -eq 0 ] && [ $E -eq 0 ] || FAIL=1
+[ $C -eq 0 ] && [ $D -eq 0 ] && [ $E -eq 0 ] || FAIL=1
+for sc in C D E; do :; done
+echo "$LAST_SOURCES" | grep -c "serveur local" | xargs -I{} echo "scénarios C/D/E passés par le serveur local : {} sur 3"
+[ "$(echo "$LAST_SOURCES" | grep -c "serveur local")" -eq 3 ] || { echo "ÉCHEC : la source n'est pas le serveur local dans tous les scénarios"; FAIL=1; }
 exit $FAIL
