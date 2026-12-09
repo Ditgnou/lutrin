@@ -97,8 +97,10 @@ public final class PdfServer {
         copier.setDaemon(true);
         copier.start();
 
-        return "http://127.0.0.1:" + port + "/" + token + "/"
+        String url = "http://127.0.0.1:" + port + "/" + token + "/"
                 + URLEncoder.encode(name, "UTF-8").replace("+", "%20");
+        Log.i(TAG, "PDF publié : " + url);
+        return url;
     }
 
     private static void ensureStarted() throws IOException {

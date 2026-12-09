@@ -5,6 +5,11 @@ name: Fabriquer l'APK Android
 
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "Diagnostic rapide : mettre B pour ne tester que l'ouverture en ligne (rien n'est publié)"
+        required: false
+        default: ''
   push:
     branches: [main]
     paths:
@@ -113,9 +118,12 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
           script: bash android/ci/test.sh
+        env:
+          ONLY: ${{ inputs.only }}
 
   publier:
     needs: tester
+    if: ${{ inputs.only == '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5

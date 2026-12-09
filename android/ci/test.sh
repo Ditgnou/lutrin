@@ -51,6 +51,11 @@ open_with() {           # $1 = nom du scénario ; renvoie 0 si la partition s'es
     echo "$s" | grep -q '"reader":true' && { ok=0; break; }
   done
   echo "ÉTAT   [$name] : $s"
+  if [ $ok -ne 0 ]; then       # diagnostic : refait la requête depuis la page et rapporte l'erreur de Chrome
+    local url; url=$(adb logcat -d | grep "PDF publié" | tail -1 | sed -E 's/.*PDF publié : //' | tr -d '\r')
+    echo "adresse locale : ${url%/*}/<nom>"
+    [ -n "$url" ] && (cd android/ci && node cdp.js sonde "$url")
+  fi
   if [ $ok -eq 0 ]; then echo "VERDICT [$name] : PARTITION OUVERTE ✓"; else echo "VERDICT [$name] : PARTITION NON OUVERTE ✗"; fi
   echo "--- journal de l'application :"
   adb logcat -d | grep -E "LutrinPdfServer|Lutrin:|FATAL EXCEPTION|AndroidRuntime" | grep -v "Shutting down VM" | tail -8
@@ -73,6 +78,8 @@ echo "ÉTAT   [A] : $(state)"
 
 log "B. EN LIGNE : Ouvrir avec (application reconnue par Chrome)"
 open_with "B en ligne, application reconnue"
+
+[ "$ONLY" = "B" ] && { echo "(diagnostic rapide : arrêt après B)"; exit 0; }
 
 log "C. REDÉMARRAGE de la tablette puis MODE AVION : Ouvrir avec (application reconnue) — le cas réel"
 adb reboot
