@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '33';
+const APP_VERSION = '34';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -33,7 +33,7 @@ const els = {
   pagesAdd: $('pagesAdd'), pagesAddInput: $('pagesAddInput'), pagesChanges: $('pagesChanges'),
   pagesApply: $('pagesApply'), pagesDiscard: $('pagesDiscard'), pagesRestore: $('pagesRestore'),
   dialog: $('dialog'), dialogTitle: $('dialogTitle'), dialogText: $('dialogText'), dialogButtons: $('dialogButtons'),
-  updateBanner: $('updateBanner'), version: $('version'), offlineHint: $('offlineHint'), offlineWhy: $('offlineWhy'), offlineState: $('offlineState'),
+  updateBanner: $('updateBanner'), version: $('version'), offlineState: $('offlineState'),
 };
 els.version.textContent = 'version ' + APP_VERSION;
 
@@ -2706,11 +2706,42 @@ els.btnSaveFile.onclick = saveToFile;
    PDF reçus de l'extérieur
    ===================================================================== */
 // « Ouvrir avec → Lutrin » (si Chrome le permet sur cet appareil)
+let launchQueueDelivered = false;
 if ('launchQueue' in window) {
   window.launchQueue.setConsumer(async (params) => {
     const handle = params.files && params.files[0];
-    if (handle) openFile(await handle.getFile(), undefined, handle);
+    if (handle) { launchQueueDelivered = true; openFile(await handle.getFile(), undefined, handle); }
   });
+}
+
+// PDF remis par l'application Android Lutrin via un petit serveur local (127.0.0.1, sans Internet).
+// Indispensable hors connexion : Chrome ne transmet lui-même le fichier qu'après avoir vérifié
+// l'application sur Internet, ce qui échoue sans réseau (ex. juste après l'allumage de la tablette).
+async function openFromLocalServer() {
+  const param = new URLSearchParams(location.search).get('pdf');
+  if (!param) return;
+  history.replaceState(null, '', location.pathname);
+  let url;
+  try { url = new URL(param); } catch (_) { return; }
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1') return;      // uniquement la tablette elle-même
+  // En mode application, Chrome livre déjà le fichier (launchQueue) : on lui laisse un instant
+  await new Promise((r) => setTimeout(r, 900));
+  if (launchQueueDelivered) return;
+  toast('Ouverture de la partition…', 6000);
+  try {
+    const res = await fetch(url.href, { cache: 'no-store', targetAddressSpace: 'loopback' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const blob = await res.blob();
+    const name = decodeURIComponent(url.pathname.split('/').pop() || 'partition.pdf');
+    await openFile(new File([blob], name, { type: 'application/pdf' }));
+  } catch (e) {
+    console.warn('PDF local', e);
+    await ask('PDF non reçu',
+      "Lutrin n'a pas pu récupérer le PDF auprès de l'application Android.\n\n" +
+      "Si Chrome affiche une demande d'accès aux « appareils du réseau local », touchez Autoriser, puis rouvrez le PDF. " +
+      "Sinon, touchez « Ouvrir une partition » et choisissez le fichier : cela fonctionne sans Internet.",
+      [{ label: 'OK', value: 'ok', primary: true }]);
+  }
 }
 
 // « Partager → Lutrin » : le service worker a mis le fichier de côté
@@ -2730,29 +2761,8 @@ async function openSharedFile() {
 
 // Hors ligne, Chrome ouvre Lutrin comme une simple page (barre d'adresse en haut) et ne lui
 // transmet pas le PDF d'« Ouvrir avec » : on explique quoi faire.
-// Le message n'apparaît que si Lutrin est ouvert en simple page (barre d'adresse) ET sans Internet.
-// Un Wi-Fi connecté mais sans Internet se croit « en ligne » : on teste vraiment l'accès au site.
-async function internetOk() {
-  if (!navigator.onLine) return false;
-  try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 4000);
-    await fetch('./manifest.webmanifest?verif=' + Date.now(), { cache: 'no-store', signal: ctrl.signal, headers: { 'X-Lutrin-Verif': '1' } });
-    clearTimeout(t);
-    return true;
-  } catch (_) { return false; }
-}
-async function updateOfflineHint() {
-  const browserMode = window.matchMedia('(display-mode: browser)').matches;
-  if (!browserMode) { els.offlineHint.hidden = true; return; }
-  const ok = await internetOk();
-  els.offlineWhy.textContent = navigator.onLine ? 'le Wi-Fi est connecté mais n\'a pas accès à Internet.' : 'la tablette est hors connexion.';
-  els.offlineHint.hidden = ok;
-}
-window.addEventListener('online', updateOfflineHint);
-window.addEventListener('offline', updateOfflineHint);
-updateOfflineHint();
 
 refreshLibrary();
 openSharedFile();
+openFromLocalServer();
 showSlider(sliderOn);

@@ -61,20 +61,42 @@ jobs:
             --ks-pass env:KS_PASS --key-pass env:KS_PASS --out Lutrin.apk aligned.apk
           rm lutrin.keystore
           "$BT/apksigner" verify --print-certs Lutrin.apk
+          # Version d'essai signée avec une AUTRE clé : Chrome refuse de la vérifier (comme hors connexion).
+          # Sert uniquement aux tests ; elle n'est jamais publiée.
+          keytool -genkeypair -keystore test.keystore -storepass testtest -keypass testtest -alias test \
+            -keyalg RSA -keysize 2048 -validity 30 -dname "CN=Test" >/dev/null 2>&1
+          "$BT/apksigner" sign --ks test.keystore --ks-key-alias test --ks-pass pass:testtest --key-pass pass:testtest \
+            --out Lutrin-unverified.apk aligned.apk
+          rm -f test.keystore aligned.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: apk
-          path: android/Lutrin.apk
+          path: |
+            android/Lutrin.apk
+            android/Lutrin-unverified.apk
 
-  # Vérifie qu'un vrai Android accepte d'installer l'APK avant de le publier
+  # Test sur un vrai Android virtuel : installation, puis « Ouvrir avec » en ligne, puis après
+  # REDÉMARRAGE en mode avion (application reconnue ou non par Chrome). Rien n'est publié s'il échoue.
   tester:
     needs: fabriquer
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
+      - uses: actions/checkout@v5
+
       - uses: actions/download-artifact@v4
         with:
           name: apk
+          path: android
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Préparer l'outil de lecture de l'état de la page
+        working-directory: android/ci
+        run: npm install --no-audit --no-fund
 
       - name: Activer la virtualisation
         run: |
@@ -82,33 +104,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Préparer le test (PDF et script)
-        run: |
-          printf '%s\n' '%PDF-1.1' '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj' \
-            '2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj' \
-            '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]>>endobj' \
-            'trailer<</Root 1 0 R>>' '%%EOF' > test.pdf
-          cat > test.sh <<'SCRIPT'
-          set -e
-          adb install -r Lutrin.apk
-          adb shell cmd package query-activities -a android.intent.action.VIEW -t application/pdf -d content://test/x.pdf | grep -i lutrin
-          adb push test.pdf /sdcard/Download/test.pdf
-          adb shell content call --uri content://media/none --method scan_volume --arg external_primary || true
-          sleep 5
-          ID=$(adb shell content query --uri content://media/external/file --projection _id:_display_name | grep "test.pdf" | sed -E 's/.*_id=([0-9]+).*/\1/' | head -1)
-          echo "ID=$ID"; test -n "$ID"
-          adb logcat -c
-          adb shell am start -W -a android.intent.action.VIEW -t application/pdf \
-            -d "content://media/external/file/$ID" --grant-read-uri-permission -n io.github.ditgnou.lutrin/.FileHandlingActivity0
-          sleep 20
-          adb logcat -d -b crash > crash.txt || true
-          cat crash.txt
-          adb shell dumpsys activity activities | grep -iE "ResumedActivity" | head -3 || true
-          if grep -q "io.github.ditgnou.lutrin" crash.txt; then echo "::error::Lutrin a planté à l'ouverture du PDF"; exit 1; fi
-          echo "Ouverture du PDF : OK"
-          SCRIPT
-
-      - name: Installer l'APK et ouvrir un PDF avec, sur un Android virtuel
+      - name: Ouvrir un PDF avec Lutrin (en ligne, puis après redémarrage en mode avion)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -116,7 +112,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
-          script: sh test.sh
+          script: bash android/ci/test.sh
 
   publier:
     needs: tester

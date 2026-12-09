@@ -2,6 +2,7 @@
 // Utilisé par le robot GitHub Actions (.github/workflows/apk.yml).
 import { TwaManifest, TwaGenerator, ConsoleLog } from '@bubblewrap/core';
 import fs from 'node:fs';
+import { patchProject } from './patch-project.mjs';
 
 const SITE = process.env.SITE_URL || 'https://ditgnou.github.io/lutrin/';
 const OUT = process.argv[2] || 'build';
@@ -34,6 +35,10 @@ console.log('fileHandlers', JSON.stringify(twa.fileHandlers), 'shareTarget', JSO
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });
 await new TwaGenerator().createTwaProject(OUT, twa, new ConsoleLog('lutrin'));
+// Serveur local : remet le PDF de « Ouvrir avec » à la page sans dépendre de la vérification
+// Internet de Chrome (voir android/native/PdfServer.java et patch-project.mjs)
+patchProject(OUT, conf);
+
 // Pas de compression du code : elle renomme un composant interne de la
 // bibliothèque Google, ce qui fait planter l'app à l'ouverture d'un PDF.
 const gradleFile = OUT + '/app/build.gradle';

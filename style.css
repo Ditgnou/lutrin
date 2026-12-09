@@ -398,7 +398,3 @@ body.immersive #selBar { top: 12px; }
 .slot[data-pos="cur"] { z-index: 1; background: var(--viewer-bg); }
 body.immersive .slot[data-pos="cur"] { background: #000; }
 
-#offlineHint {
-  margin: -16px 0 28px; padding: 14px 16px; border-radius: 12px;
-  background: #3a3220; color: #f2e6c9; line-height: 1.4; font-size: .95rem;
-}
