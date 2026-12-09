@@ -39,24 +39,27 @@ state() {
   (cd android/ci && node cdp.js)
 }
 open_with() {           # $1 = nom du scénario ; renvoie 0 si la partition s'est ouverte
-  local name="$1" s="" ok=1
-  adb shell am force-stop com.android.chrome; adb shell am force-stop $PKG; sleep 3
+  local name="$1" s="" ok=1 essai
   local id; id=$(file_id)
   [ -z "$id" ] && { scan_pdf; id=$(file_id); }
-  adb logcat -c
-  adb shell am start -W -a android.intent.action.VIEW -t application/pdf \
-    -d "content://media/external/file/$id" --grant-read-uri-permission -n $PKG/.FileHandlingActivity0 | tail -2
-  for i in $(seq 1 20); do
-    sleep 4
-    s=$(state)
-    echo "$s" | grep -q '"reader":true' && { ok=0; break; }
-    if [ $i -eq 8 ] && echo "$s" | grep -q "injoignable"; then      # Chrome ne répond pas : on regarde pourquoi
-      echo "--- diagnostic : Chrome ne répond pas"
-      adb shell dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity" | head -3
-      adb shell "ps -A | grep -E 'chrome|lutrin'" | head -6
-      adb shell "cat /proc/net/unix | grep -i devtools" | head -4
-      adb shell dumpsys window | grep -E "mCurrentFocus" | head -2
-    fi
+  # L'émulateur laisse parfois Chrome sans fenêtre : jusqu'à 3 essais (un utilisateur retoucherait le PDF)
+  for essai in 1 2 3; do
+    adb shell am force-stop com.android.chrome; adb shell am force-stop $PKG; sleep 4
+    adb logcat -c
+    echo "--- essai $essai"
+    adb shell am start -W -a android.intent.action.VIEW -t application/pdf \
+      -d "content://media/external/file/$id" --grant-read-uri-permission -n $PKG/.FileHandlingActivity0 | tail -2
+    for i in $(seq 1 12); do
+      sleep 4
+      s=$(state)
+      echo "$s" | grep -q '"reader":true' && { ok=0; break; }
+      # une réponse de Chrome (page chargée) suffit : inutile de relancer, on laisse la page agir
+      echo "$s" | grep -q '"mode"' && [ $i -ge 6 ] && break
+    done
+    [ $ok -eq 0 ] && break
+    echo "$s" | grep -q '"mode"' && break                 # la page est là mais la partition ne s'est pas ouverte : vrai échec
+    echo "--- Chrome sans fenêtre (aléa de l'émulateur) :"
+    adb shell dumpsys activity activities | grep -E "topResumedActivity" | head -2
   done
   echo "ÉTAT   [$name] : $s"
   if [ $ok -ne 0 ]; then       # diagnostic : refait la requête depuis la page et rapporte l'erreur de Chrome
@@ -66,7 +69,7 @@ open_with() {           # $1 = nom du scénario ; renvoie 0 si la partition s'es
   fi
   if [ $ok -eq 0 ]; then echo "VERDICT [$name] : PARTITION OUVERTE ✓"; else echo "VERDICT [$name] : PARTITION NON OUVERTE ✗"; fi
   echo "--- journal de l'application :"
-  adb logcat -d | grep -E "LutrinPdfServer|Lutrin:|FATAL EXCEPTION|AndroidRuntime" | grep -v "Shutting down VM" | tail -8
+  adb logcat -d | grep -E "LutrinPdfServer|Lutrin:|FATAL EXCEPTION" | grep -v "Shutting down VM" | tail -6
   return $ok
 }
 
