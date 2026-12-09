@@ -15,9 +15,9 @@ const EXPR = `JSON.stringify({
 // Mode sonde : « node cdp.js sonde <url> » refait la requête depuis la page et rapporte les erreurs de Chrome
 const SONDE = (url) => `(async () => {
   const out = {};
-  const essais = [['cors', {}], ['cors+reseau-local', { targetAddressSpace: 'loopback' }], ['no-cors', { mode: 'no-cors' }]];
+  const essais = [['cors', {}], ['no-cors', { mode: 'no-cors' }]];
   for (const [k, opts] of essais) {
-    try { const r = await fetch(${JSON.stringify(url)}, Object.assign({ cache: 'no-store' }, opts)); out[k] = 'HTTP ' + r.status + ' type=' + r.type; }
+    try { const c = new AbortController(); setTimeout(() => c.abort(), 8000); const r = await fetch(${JSON.stringify(url)}, Object.assign({ cache: 'no-store', signal: c.signal }, opts)); out[k] = 'HTTP ' + r.status + ' type=' + r.type; }
     catch (e) { out[k] = String(e); }
   }
   out.ua = navigator.userAgent; out.contexteSecurise = isSecureContext;
