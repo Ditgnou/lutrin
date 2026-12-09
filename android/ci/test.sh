@@ -34,6 +34,7 @@ file_id() {
   adb shell content query --uri content://media/external/file --projection _id:_display_name | grep "test.pdf" | sed -E 's/.*_id=([0-9]+).*/\1/' | head -1
 }
 state() {
+  adb forward --remove tcp:9222 >/dev/null 2>&1
   adb forward tcp:9222 localabstract:chrome_devtools_remote >/dev/null 2>&1
   (cd android/ci && node cdp.js)
 }
@@ -45,10 +46,17 @@ open_with() {           # $1 = nom du scénario ; renvoie 0 si la partition s'es
   adb logcat -c
   adb shell am start -W -a android.intent.action.VIEW -t application/pdf \
     -d "content://media/external/file/$id" --grant-read-uri-permission -n $PKG/.FileHandlingActivity0 | tail -2
-  for i in $(seq 1 15); do
+  for i in $(seq 1 20); do
     sleep 4
     s=$(state)
     echo "$s" | grep -q '"reader":true' && { ok=0; break; }
+    if [ $i -eq 8 ] && echo "$s" | grep -q "injoignable"; then      # Chrome ne répond pas : on regarde pourquoi
+      echo "--- diagnostic : Chrome ne répond pas"
+      adb shell dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity" | head -3
+      adb shell "ps -A | grep -E 'chrome|lutrin'" | head -6
+      adb shell "cat /proc/net/unix | grep -i devtools" | head -4
+      adb shell dumpsys window | grep -E "mCurrentFocus" | head -2
+    fi
   done
   echo "ÉTAT   [$name] : $s"
   if [ $ok -ne 0 ]; then       # diagnostic : refait la requête depuis la page et rapporte l'erreur de Chrome
