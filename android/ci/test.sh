@@ -10,6 +10,7 @@ FAIL=0
 
 log() { echo; echo "######## $*"; }
 
+
 wait_boot() {
   adb wait-for-device
   until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; do sleep 3; done
@@ -75,6 +76,25 @@ $(echo "$s" | grep -o '"source":"[^"]*"')"
   return $ok
 }
 
+timeline() {            # $1 = nom : ouvre le PDF et note, toutes les 5 s, ce que fait Chrome (jusqu'à 150 s)
+  local name="$1" t0 s id
+  adb shell am force-stop com.android.chrome; adb shell am force-stop $PKG; sleep 4
+  id=$(file_id); adb logcat -c
+  t0=$(date +%s)
+  adb shell am start -W -a android.intent.action.VIEW -t application/pdf \
+    -d "content://media/external/file/$id" --grant-read-uri-permission -n $PKG/.FileHandlingActivity0 | tail -2
+  for i in $(seq 1 30); do
+    sleep 5
+    s=$(state)
+    echo "  [$name] +$(( $(date +%s) - t0 )) s : $(echo "$s" | sed -E 's/"titre":"[^"]*",//')"
+    echo "$s" | grep -q '"reader":true' && { echo "VERDICT [$name] : PARTITION OUVERTE ✓ après $(( $(date +%s) - t0 )) s"; return 0; }
+  done
+  echo "VERDICT [$name] : PARTITION NON OUVERTE ✗ après 150 s"
+  echo "--- journal :"
+  adb logcat -d | grep -iE "LutrinPdfServer|OriginVerif|DigitalAsset|TrustedWeb|TWA|FATAL EXCEPTION" | tail -12 | cut -c1-240
+  return 1
+}
+
 log "0. Préparation"
 python3 android/ci/make_pdf.py test.pdf
 wait_boot
@@ -89,8 +109,24 @@ adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
 sleep 60
 echo "ÉTAT   [A] : $(state)"
 
+if [ "$ONLY" != "G" ]; then
 log "B. EN LIGNE : Ouvrir avec (application reconnue par Chrome)"
 open_with "B en ligne, application reconnue"
+fi
+
+if [ "$ONLY" = "G" ]; then
+  log "G. WI-FI SANS INTERNET : la tablette se croit connectée mais aucune requête n'aboutit (proxy qui ne répond pas)"
+  # la page est ouverte (étape A) : on impose d'abord le serveur local (interrupteur de test)
+  (cd android/ci && node cdp.js eval "localStorage.setItem('lutrin.test.nolq','1'), 'ok'")
+  adb shell settings put global http_proxy 10.255.255.1:3128
+  sleep 8
+  echo "réseau : $(adb shell 'ping -c1 -W2 8.8.8.8 >/dev/null 2>&1 && echo ACCESSIBLE || echo coupé' | tr -d '\r') ; proxy : $(adb shell settings get global http_proxy | tr -d '\r')"
+  timeline "G2 Wi-Fi sans Internet, serveur local imposé"
+  (cd android/ci && node cdp.js eval "localStorage.removeItem('lutrin.test.nolq'), 'ok'")
+  timeline "G1 Wi-Fi sans Internet, méthode normale"
+  adb shell settings put global http_proxy :0
+  exit 0
+fi
 
 [ "$ONLY" = "B" ] && { echo "(diagnostic rapide : arrêt après B)"; exit 0; }
 
