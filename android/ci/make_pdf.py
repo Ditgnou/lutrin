@@ -2,7 +2,7 @@
 """Fabrique un petit PDF valide de 2 pages (sans dépendance) : python3 make_pdf.py sortie.pdf"""
 import sys
 
-def build(pages=2):
+def build(pages=2, titre="Partition de test"):
     objs = []
     objs.append(b"<< /Type /Catalog /Pages 2 0 R >>")
     kids = " ".join(f"{3 + i} 0 R" for i in range(pages))
@@ -10,7 +10,7 @@ def build(pages=2):
     font_id = 3 + pages * 2
     for i in range(pages):
         objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents {4 + i * 2} 0 R /Resources << /Font << /F1 {font_id} 0 R >> >> >>".encode())
-        text = f"BT /F1 36 Tf 80 760 Td (Partition de test - page {i + 1}) Tj ET\n"
+        text = f"BT /F1 36 Tf 80 760 Td ({titre} - page {i + 1}) Tj ET\n"
         for k in range(10):
             y = 650 - k * 60
             for l in range(5):
@@ -29,4 +29,4 @@ def build(pages=2):
     out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
     return bytes(out)
 
-open(sys.argv[1], "wb").write(build())
+open(sys.argv[1], "wb").write(build(titre=sys.argv[2] if len(sys.argv) > 2 else "Partition de test"))

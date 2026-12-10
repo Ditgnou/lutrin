@@ -1,0 +1,7 @@
+build/
+.gradle/
+app/build/
+app/src/main/assets/www/
+local.properties
+*.apk
+*.keystore

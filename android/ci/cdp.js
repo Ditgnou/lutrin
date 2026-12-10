@@ -6,6 +6,7 @@ const EXPR = `JSON.stringify({
   mode: ['standalone', 'fullscreen', 'minimal-ui', 'browser'].find((m) => matchMedia('(display-mode: ' + m + ')').matches),
   reader: !document.getElementById('reader').hidden,
   titre: document.getElementById('docTitle').textContent,
+  biblio: document.querySelectorAll('#recentList li').length,
   page: document.getElementById('pageInfo').textContent,
   canvas: document.querySelectorAll('.slot canvas').length,
   version: (document.getElementById('version') || {}).textContent,
@@ -30,7 +31,7 @@ const SONDE = (url) => `(async () => {
   const evalExpr = process.argv[2] === 'eval' ? process.argv[3] : null;
   let list;
   try { list = JSON.parse(await get('http://127.0.0.1:9222/json')); } catch (e) { console.log(JSON.stringify({ erreur: 'devtools injoignable' })); return; }
-  const pg = list.find((x) => x.type === 'page' && x.url.includes('ditgnou.github.io/lutrin'));
+  const pg = list.find((x) => x.type === 'page' && (x.url.includes('ditgnou.github.io/lutrin') || x.url.includes('appassets.androidplatform.net')));
   if (!pg) { console.log(JSON.stringify({ page: false, onglets: list.filter((x) => x.type === 'page').map((x) => x.url) })); return; }
   const ws = new WebSocket(pg.webSocketDebuggerUrl);
   const msgs = [];

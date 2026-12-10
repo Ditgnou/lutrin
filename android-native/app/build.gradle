@@ -1,0 +1,40 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'io.github.ditgnou.lutrinapp'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'io.github.ditgnou.lutrinapp'
+        minSdk 24
+        targetSdk 35
+        // Numéros fournis par la fabrication automatique (voir .github/workflows/native.yml)
+        versionCode (project.findProperty('vCode') ?: '1').toInteger()
+        versionName (project.findProperty('vName') ?: '0.1')
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    // L'application web de Lutrin (copiée par tools/copy-web.sh) est embarquée dans l'application
+    sourceSets {
+        main {
+            assets.srcDirs = ['src/main/assets']
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'androidx.core:core:1.15.0'
+}

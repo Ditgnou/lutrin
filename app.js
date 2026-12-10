@@ -4,7 +4,11 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '38';
+const APP_VERSION = '39';
+
+// Dans l'application Android native, l'objet « LutrinNative » est fourni par l'application
+// (voir android-native/) ; dans Chrome il n'existe pas et tout fonctionne comme avant.
+const NATIVE = typeof window.LutrinNative !== 'undefined';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -50,6 +54,14 @@ function askSW(sw, msg, ms = 4000) {
 let repairTried = false;
 async function showOfflineStatus() {
   let text;
+  if (NATIVE) {                                   // application native : rien à télécharger, toujours prête
+    let space = '';
+    try { const est = await navigator.storage.estimate(); space = ` · données : ${Math.round(est.usage / 1e6)} Mo`; } catch (_) {}
+    let perfText = '';
+    try { perfText = localStorage.getItem('lutrin.perf') || ''; } catch (_) {}
+    els.offlineState.textContent = `Application native ${window.LutrinNative.version()} · fonctionne sans Internet ✓${space}` + (perfText ? '\n' + perfText : '');
+    return;
+  }
   try {
     const brands = navigator.userAgentData && navigator.userAgentData.brands
       ? navigator.userAgentData.brands.filter((b) => !/not|chromium/i.test(b.brand)).map((b) => `${b.brand} ${b.version}`).join(', ')
@@ -88,7 +100,7 @@ async function showOfflineStatus() {
   els.offlineState.textContent = text + (perfText ? '\n' + perfText : '') + (trace ? '\n' + trace : '');
 }
 setTimeout(showOfflineStatus, 1500);
-if ('serviceWorker' in navigator) navigator.serviceWorker.ready.then(() => setTimeout(showOfflineStatus, 3000));
+if (!NATIVE && 'serviceWorker' in navigator) navigator.serviceWorker.ready.then(() => setTimeout(showOfflineStatus, 3000));
 
 /* =====================================================================
    Stockage local (IndexedDB) : les PDF ouverts sont gardés dans l'app
@@ -1184,6 +1196,11 @@ document.addEventListener('keydown', (e) => {
 /* ---------- Plein écran ---------- */
 function setImmersive(on) {
   document.body.classList.toggle('immersive', on);
+  if (NATIVE) {                                   // barres Android masquées par l'application elle-même
+    try { window.LutrinNative.setImmersive(on); } catch (_) {}
+    if (!on) els.btnExitFull.classList.remove('show');
+    return;
+  }
   try {
     if (on && !document.fullscreenElement && document.documentElement.requestFullscreen) {
       document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
@@ -1264,6 +1281,7 @@ new ResizeObserver(() => {
 /* ---------- Garder l'écran allumé pendant la lecture ---------- */
 let wakeLock = null;
 async function keepScreenOn(on) {
+  if (NATIVE) { try { window.LutrinNative.keepScreenOn(on); } catch (_) {} return; }
   try {
     if (on && 'wakeLock' in navigator && document.visibilityState === 'visible') {
       wakeLock = await navigator.wakeLock.request('screen');
@@ -1279,7 +1297,7 @@ document.addEventListener('visibilitychange', () => {
 /* =====================================================================
    Mode hors ligne (service worker) et mises à jour
    ===================================================================== */
-if ('serviceWorker' in navigator) {
+if (!NATIVE && 'serviceWorker' in navigator) {
   let applying = false;
   // Applique la nouvelle version : tout de suite si on est sur la bibliothèque,
   // sinon on affiche le bandeau (pour ne pas recharger pendant qu'on joue).
@@ -2102,7 +2120,7 @@ function prefetchOcr() {
     simd ? 'tesseract-core-simd-lstm.wasm.js' : 'tesseract-core-lstm.wasm.js', '../pdf-lib.esm.min.js'];
   for (const f of files) fetch('./lib/tesseract/' + f).catch(() => {});
 }
-setTimeout(() => (window.requestIdleCallback || setTimeout)(prefetchOcr), 8000);
+if (!NATIVE) setTimeout(() => (window.requestIdleCallback || setTimeout)(prefetchOcr), 8000);
 
 /* ---------- Enregistrer / partager ---------- */
 const canPickDir = 'showDirectoryPicker' in window;
@@ -2821,7 +2839,7 @@ els.btnAllowLocal.onclick = async () => {
     [{ label: 'OK', value: 'ok', primary: true }]);
   showOfflineStatus();
 };
-setTimeout(refreshAllowButton, 1200);
+if (!NATIVE) setTimeout(refreshAllowButton, 1200);
 
 // Dernière tentative « Ouvrir avec » : affichée en bas de la bibliothèque (aide au dépannage)
 function traceSave(t) { try { localStorage.setItem('lutrin.trace', JSON.stringify(t)); } catch (_) {} }
@@ -2908,6 +2926,26 @@ async function openFromLocalServer() {
   }
 }
 
+// Application native : PDF reçus par « Ouvrir avec » / « Partager » (servis par l'application sous /__native/doc/)
+window.lutrinIncoming = async () => {
+  if (!NATIVE) return;
+  for (;;) {
+    const raw = window.LutrinNative.takePendingOpen();
+    if (!raw) return;
+    const { token, name } = JSON.parse(raw);
+    try {
+      const res = await fetch('/__native/doc/' + token, { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const blob = await res.blob();
+      window.__lutrinSource = 'application native (' + Math.round(blob.size / 1024) + ' Ko)';
+      await openFile(new File([blob], name, { type: 'application/pdf' }));
+    } catch (e) {
+      console.warn('PDF reçu', e);
+      await ask('PDF illisible', "Lutrin n'a pas pu lire ce fichier : " + (e.message || e), [{ label: 'OK', value: 'ok', primary: true }]);
+    }
+  }
+};
+
 // « Partager → Lutrin » : le service worker a mis le fichier de côté
 async function openSharedFile() {
   if (!new URLSearchParams(location.search).has('partage')) return;
@@ -2927,6 +2965,7 @@ async function openSharedFile() {
 // transmet pas le PDF d'« Ouvrir avec » : on explique quoi faire.
 
 refreshLibrary();
+if (NATIVE) window.lutrinIncoming();
 openSharedFile();
 openFromLocalServer();
 showSlider(sliderOn);
