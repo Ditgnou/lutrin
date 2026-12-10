@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '36';
+const APP_VERSION = '37';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -33,7 +33,7 @@ const els = {
   pagesAdd: $('pagesAdd'), pagesAddInput: $('pagesAddInput'), pagesChanges: $('pagesChanges'),
   pagesApply: $('pagesApply'), pagesDiscard: $('pagesDiscard'), pagesRestore: $('pagesRestore'),
   dialog: $('dialog'), dialogTitle: $('dialogTitle'), dialogText: $('dialogText'), dialogButtons: $('dialogButtons'),
-  updateBanner: $('updateBanner'), version: $('version'), offlineState: $('offlineState'),
+  updateBanner: $('updateBanner'), version: $('version'), btnAllowLocal: $('btnAllowLocal'), offlineState: $('offlineState'),
 };
 els.version.textContent = 'version ' + APP_VERSION;
 
@@ -84,7 +84,8 @@ async function showOfflineStatus() {
   } catch (e) { text = 'Hors ligne : état inconnu'; }
   let perfText = '';
   try { perfText = localStorage.getItem('lutrin.perf') || ''; } catch (_) {}
-  els.offlineState.textContent = text + (perfText ? '\n' + perfText : '');
+  const trace = traceText();
+  els.offlineState.textContent = text + (perfText ? '\n' + perfText : '') + (trace ? '\n' + trace : '');
 }
 setTimeout(showOfflineStatus, 1500);
 if ('serviceWorker' in navigator) navigator.serviceWorker.ready.then(() => setTimeout(showOfflineStatus, 3000));
@@ -1790,15 +1791,22 @@ els.annotTemp.addEventListener('change', async () => {
 });
 
 /* ---------- Boîte de dialogue ---------- */
+let askCurrent = null;
+function closeAsk(value) {           // ferme la boîte de dialogue sans réponse de l'utilisateur
+  if (!askCurrent) return;
+  const r = askCurrent; askCurrent = null;
+  els.dialog.hidden = true; r(value);
+}
 function ask(title, text, buttons) {
   return new Promise((resolve) => {
+    askCurrent = resolve;
     els.dialogTitle.textContent = title;
     els.dialogText.textContent = text;
     els.dialogButtons.replaceChildren(...buttons.map((b) => {
       const el = document.createElement('button');
       el.textContent = b.label;
       el.className = b.primary ? 'primary-btn' : b.subtle ? 'subtle-btn' : '';
-      el.onclick = () => { els.dialog.hidden = true; resolve(b.value); };
+      el.onclick = () => { askCurrent = null; els.dialog.hidden = true; resolve(b.value); };
       return el;
     }));
     els.dialog.hidden = false;
@@ -2719,6 +2727,54 @@ if ('launchQueue' in window) {
 // PDF remis par l'application Android Lutrin via un petit serveur local (127.0.0.1, sans Internet).
 // Indispensable hors connexion : Chrome ne transmet lui-même le fichier qu'après avoir vérifié
 // l'application sur Internet, ce qui échoue sans réseau (ex. juste après l'allumage de la tablette).
+// Permission « appareils / réseau local » de Chrome (nom variable selon la version)
+async function localPermission() {
+  for (const name of ['loopback-network', 'local-network-access']) {
+    try { return { name, state: (await navigator.permissions.query({ name })).state }; } catch (_) { /* nom inconnu */ }
+  }
+  return { name: '', state: 'inconnue' };
+}
+const displayMode = () => ['standalone', 'fullscreen', 'minimal-ui', 'browser'].find((m) => matchMedia(`(display-mode: ${m})`).matches) || '?';
+
+// Bouton de la bibliothèque : déclenche la demande d'autorisation de Chrome (une seule fois suffit)
+async function refreshAllowButton() {
+  const p = await localPermission();
+  els.btnAllowLocal.hidden = !(p.name && p.state !== 'granted');
+}
+els.btnAllowLocal.onclick = async () => {
+  try { await fetchLocalPdf('http://127.0.0.1:9/autorisation'); } catch (_) { /* port fermé : seul compte l'affichage de la demande */ }
+  await refreshAllowButton();
+  const p = await localPermission();
+  if (p.state === 'granted') toast('Autorisation accordée ✓', 2500);
+  else if (p.state === 'denied') await ask('Autorisation refusée',
+    "Chrome a refusé. Pour l'autoriser : menu ⋮ de Chrome → Paramètres → Paramètres des sites → « Apps sur l'appareil » (ou « Réseau local ») → ditgnou.github.io → Autoriser.",
+    [{ label: 'OK', value: 'ok', primary: true }]);
+  showOfflineStatus();
+};
+setTimeout(refreshAllowButton, 1200);
+
+// Dernière tentative « Ouvrir avec » : affichée en bas de la bibliothèque (aide au dépannage)
+function traceSave(t) { try { localStorage.setItem('lutrin.trace', JSON.stringify(t)); } catch (_) {} }
+function traceText() {
+  try {
+    const t = JSON.parse(localStorage.getItem('lutrin.trace') || 'null');
+    if (!t) return '';
+    const h = new Date(t.at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+    return `Dernier « Ouvrir avec » (${h}) : mode ${t.mode} · réseau local : ${t.perm} · ${t.result || 'en cours…'}`;
+  } catch (_) { return ''; }
+}
+
+async function fetchLocalPdf(href) {
+  try { return await fetch(href, { cache: 'no-store', targetAddressSpace: 'loopback' }); }
+  catch (e) {                                   // certains Chrome rejettent cette option : on réessaie sans
+    if (e instanceof TypeError && /targetAddressSpace/.test(e.message)) return fetch(href, { cache: 'no-store' });
+    throw e;
+  }
+}
+
+// PDF remis par l'application Android Lutrin via un petit serveur local (127.0.0.1, sans Internet).
+// Indispensable hors connexion : Chrome ne transmet lui-même le fichier qu'après avoir vérifié
+// l'application sur Internet, ce qui échoue sans réseau (ex. juste après l'allumage de la tablette).
 async function openFromLocalServer() {
   const param = new URLSearchParams(location.search).get('pdf');
   if (!param) return;
@@ -2729,21 +2785,56 @@ async function openFromLocalServer() {
   // En mode application, Chrome livre déjà le fichier (launchQueue) : on lui laisse un instant
   await new Promise((r) => setTimeout(r, 900));
   if (launchQueueDelivered) return;
+
+  const perm0 = await localPermission();
+  const trace = { at: Date.now(), mode: displayMode(), perm: perm0.state, result: '' };
+  traceSave(trace);
+  let done = false;
+
+  const attempt = async () => {
+    const t0 = performance.now();
+    try {
+      const res = await fetchLocalPdf(url.href);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const blob = await res.blob();
+      if (done) return true;
+      done = true;
+      closeAsk('auto');
+      const sec = ((performance.now() - t0) / 1000).toFixed(1);
+      trace.result = `reçu via le serveur local en ${sec} s ✓`;
+      traceSave(trace);
+      window.__lutrinSource = 'serveur local (' + Math.round(blob.size / 1024) + ' Ko)';
+      const name = decodeURIComponent(url.pathname.split('/').pop() || 'partition.pdf');
+      await openFile(new File([blob], name, { type: 'application/pdf' }));
+      return true;
+    } catch (e) {
+      console.warn('PDF local', e);
+      trace.perm = (await localPermission()).state;
+      trace.result = `échec après ${((performance.now() - t0) / 1000).toFixed(1)} s : ${e.name}: ${String(e.message).slice(0, 90)}`;
+      traceSave(trace);
+      return false;
+    }
+  };
+
   toast('Ouverture de la partition…', 6000);
-  try {
-    const res = await fetch(url.href, { cache: 'no-store' });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const blob = await res.blob();
-    const name = decodeURIComponent(url.pathname.split('/').pop() || 'partition.pdf');
-    window.__lutrinSource = 'serveur local (' + Math.round(blob.size / 1024) + ' Ko)';
-    await openFile(new File([blob], name, { type: 'application/pdf' }));
-  } catch (e) {
-    console.warn('PDF local', e);
-    await ask('PDF non reçu',
-      "Lutrin n'a pas pu récupérer le PDF auprès de l'application Android.\n\n" +
-      "Si Chrome affiche une demande d'accès aux « appareils du réseau local », touchez Autoriser, puis rouvrez le PDF. " +
-      "Sinon, touchez « Ouvrir une partition » et choisissez le fichier : cela fonctionne sans Internet.",
-      [{ label: 'OK', value: 'ok', primary: true }]);
+  const first = attempt();
+  // Réponse lente (demande de Chrome sans réponse ?) ou refusée : on explique, sans jamais rester muet
+  const quick = await Promise.race([first, new Promise((r) => setTimeout(() => r('lent'), 4000))]);
+  if (quick === true) return;
+  while (!done) {
+    const perm = await localPermission();
+    const text = perm.state === 'denied'
+      ? "Chrome a REFUSÉ à Lutrin l'accès à l'application Android.\n\nPour l'autoriser : dans Chrome, touchez le menu ⋮ → Paramètres → Paramètres des sites → « Apps sur l'appareil » (ou « Réseau local »), ouvrez ditgnou.github.io, choisissez Autoriser, puis touchez Réessayer."
+      : "Pour ouvrir la partition sans Internet, Chrome doit autoriser Lutrin à la recevoir de l'application Android.\n\nTouchez Réessayer : si Chrome affiche une demande, touchez Autoriser. Sinon, choisissez le fichier à la main.";
+    const r = await ask('PDF pas encore reçu', text, [
+      { label: 'Choisir le fichier', value: 'pick', subtle: true },
+      { label: 'Fermer', value: 'close' },
+      { label: 'Réessayer', value: 'retry', primary: true },
+    ]);
+    if (done || r === 'auto' || r === 'close') return;
+    if (r === 'pick') { pickFile(); return; }
+    toast('Nouvel essai…', 3000);
+    if (await attempt()) return;
   }
 }
 
