@@ -381,7 +381,7 @@ async function onBack() {
     return;
   }
   showReader(false);
-});
+}
 
 /* ---------- Rendu des pages ---------- */
 function measure() {
