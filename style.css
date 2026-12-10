@@ -403,3 +403,6 @@ body.immersive .slot[data-pos="cur"] { background: #000; }
   display: block; width: 100%; margin: -16px 0 24px; padding: 14px; border-radius: 12px;
   border: 1px solid var(--accent); background: none; color: var(--accent); font-size: 1rem;
 }
+
+.libtools { text-align: center; margin-top: 28px; }
+#libExportStatus { color: var(--muted); font-size: .85rem; margin: 4px 0 0; min-height: 1.1em; }

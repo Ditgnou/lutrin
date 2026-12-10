@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '37';
+const APP_VERSION = '38';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -22,7 +22,7 @@ const els = {
   annotPanel: $('annotPanel'), annotColors: $('annotColors'), annotWidth: $('annotWidth'), annotWidthLabel: $('annotWidthLabel'),
   annotOpacity: $('annotOpacity'), opacityRow: $('opacityRow'), annotPreview: $('annotPreview'),
   annotFh: $('annotFh'), fhRow: $('fhRow'), annotTemp: $('annotTemp'),
-  btnSaveFile: $('btnSaveFile'),
+  btnSaveFile: $('btnSaveFile'), libExport: $('libExport'), libExportStatus: $('libExportStatus'),
   selBar: $('selBar'), selCount: $('selCount'), selDelete: $('selDelete'), selClose: $('selClose'),
   btnExport: $('btnExport'), exportDialog: $('exportDialog'), exportTitle: $('exportTitle'), exportName: $('exportName'),
   exportStatus: $('exportStatus'), exportDir: $('exportDir'), exportChangeDir: $('exportChangeDir'),
@@ -2574,17 +2574,22 @@ const LUTRIN_NM = 'lutrin:';
 
 // PDF propre (sans annotations Lutrin) + annotations Ink pour les traits enregistrés
 async function buildPdfWithInk() {
+  const src = await (await db.get('files', state.meta.id)).arrayBuffer();
+  return buildInkPdf(src, annot.strokes, state.pdf);
+}
+
+// PDF d'origine + annotations « Ink » (traits Lutrin conservés dedans). strokesByPage : { n: [traits] }
+async function buildInkPdf(src, strokesByPage, pdfjsDoc) {
   const PDFLib = await loadPdfLib();
   const { PDFName, PDFString, PDFArray } = PDFLib;
-  const src = await (await db.get('files', state.meta.id)).arrayBuffer();
   const doc = await PDFLib.PDFDocument.load(src, { ignoreEncryption: true });
   const ctx = doc.context;
   const pages = doc.getPages();
   let k = 0;
   for (let i = 0; i < pages.length; i++) {
-    const strokes = annot.strokes[i + 1] || [];
+    const strokes = strokesByPage[i + 1] || [];
     if (!strokes.length) continue;
-    const vp = (await state.pdf.getPage(i + 1)).getViewport({ scale: 1 });
+    const vp = (await pdfjsDoc.getPage(i + 1)).getViewport({ scale: 1 });
     const page = pages[i];
     let annots = page.node.lookup(PDFName.of('Annots'));
     if (!(annots instanceof PDFArray)) { annots = ctx.obj([]); page.node.set(PDFName.of('Annots'), annots); }
@@ -2709,6 +2714,71 @@ async function saveToFile() {
   }
 }
 els.btnSaveFile.onclick = saveToFile;
+
+/* ---------- Export de toute la bibliothèque (transfert vers la future application native) ----------
+   Chaque partition est écrite en PDF AVEC ses annotations (traits Lutrin conservés), dans un dossier,
+   avec un petit fichier d'index (dernière page lue, affichage 2 pages…). */
+async function exportLibrary() {
+  if (!('showDirectoryPicker' in window)) {
+    await ask('Export impossible', "Ce navigateur ne peut pas écrire dans un dossier. Utilisez Chrome sur la tablette.", [{ label: 'OK', value: 'ok', primary: true }]);
+    return;
+  }
+  let root;
+  try { root = await window.showDirectoryPicker({ id: 'lutrin-export-biblio', mode: 'readwrite' }); }
+  catch (e) { return; }                                       // choix annulé
+  await exportLibraryTo(root);
+}
+
+async function exportLibraryTo(root) {
+  const metas = (await db.all('meta')).sort((a, b) => b.lastOpened - a.lastOpened);
+  if (!metas.length) { toast('Bibliothèque vide', 2000); return; }
+  const dir = await root.getDirectoryHandle('Lutrin-bibliotheque', { create: true });
+  const index = [], failed = [], used = new Set();
+  els.libExport.disabled = true;
+  const t0 = Date.now();
+  for (let i = 0; i < metas.length; i++) {
+    const m = metas[i];
+    els.libExportStatus.textContent = `Export ${i + 1} / ${metas.length} : ${m.name}`;
+    await new Promise((r) => setTimeout(r, 30));              // laisse l'écran se rafraîchir
+    try {
+      const blob = await db.get('files', m.id);
+      if (!blob) throw new Error('fichier absent');
+      const bytes = await blob.arrayBuffer();
+      const rec = await db.get('annots', m.id).catch(() => null);
+      const strokes = (rec && rec.pages) || {};
+      const hasInk = Object.values(strokes).some((l) => l.length);
+      let out = bytes;
+      if (hasInk) {
+        const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(bytes.slice(0)), standardFontDataUrl: './lib/standard_fonts/' }).promise;
+        try { out = (await buildInkPdf(bytes, strokes, pdf)).buffer; } finally { pdf.destroy(); }
+      }
+      let base = (cleanTitle(m.name.replace(/\.pdf$/i, '')) || 'partition').slice(0, 90), name = base + '.pdf', n = 2;
+      while (used.has(name.toLowerCase())) name = `${base} (${n++}).pdf`;
+      used.add(name.toLowerCase());
+      const fh = await dir.getFileHandle(name, { create: true });
+      const w = await fh.createWritable();
+      await w.write(out); await w.close();
+      index.push({ file: name, name: m.name, lastPage: m.lastPage || 1, spread: m.spread || 'single', numPages: m.numPages || 0,
+        lastOpened: m.lastOpened || 0, annotated: hasInk });
+    } catch (e) {
+      console.warn('export', m.name, e);
+      failed.push(`${m.name} (${e.message || e})`);
+    }
+  }
+  const fh = await dir.getFileHandle('lutrin-bibliotheque.json', { create: true });
+  const w = await fh.createWritable();
+  await w.write(JSON.stringify({ version: 1, date: Date.now(), partitions: index }, null, 1)); await w.close();
+  els.libExport.disabled = false;
+  els.libExportStatus.textContent = '';
+  const sec = Math.round((Date.now() - t0) / 1000);
+  await ask('Export terminé',
+    `${index.length} partition${index.length > 1 ? 's' : ''} exportée${index.length > 1 ? 's' : ''} avec leurs annotations dans le dossier « Lutrin-bibliotheque » (${sec} s).` +
+    (failed.length ? `\n\nNon exportées : ${failed.join(' ; ')}` : '') +
+    "\n\nGardez ce dossier : la future application native pourra le réimporter d'un coup.",
+    [{ label: 'OK', value: 'ok', primary: true }]);
+}
+els.libExport.onclick = exportLibrary;
+window.__lutrinLib = { exportLibraryTo };
 
 /* =====================================================================
    PDF reçus de l'extérieur
