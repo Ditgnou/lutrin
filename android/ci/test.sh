@@ -64,7 +64,7 @@ open_with() {           # $1 = nom du scénario ; renvoie 0 si la partition s'es
   done
   echo "ÉTAT   [$name] : $s"
   [ -n "$FLAGGED" ] && LAST_SOURCES="$LAST_SOURCES
-$(echo "$s" | grep -o '"source":"[^"]*"')"
+$(echo "$s" | grep -o '"source":"[^"]*"') $(echo "$s" | grep -o '"mode":"[^"]*"')"
   if [ $ok -ne 0 ]; then       # diagnostic : refait la requête depuis la page et rapporte l'erreur de Chrome
     local url; url=$(adb logcat -d | grep "PDF publié" | tail -1 | sed -E 's/.*PDF publié : //' | tr -d '\r')
     echo "adresse locale : ${url%/*}/<nom>"
@@ -161,4 +161,6 @@ echo "E (non reconnue, redémarrage + avion)        : $([ $E -eq 0 ] && echo ouv
 for sc in C D E; do :; done
 echo "$LAST_SOURCES" | grep -c "serveur local" | xargs -I{} echo "scénarios C/D/E passés par le serveur local : {} sur 3"
 [ "$(echo "$LAST_SOURCES" | grep -c "serveur local")" -eq 3 ] || { echo "ÉCHEC : la source n'est pas le serveur local dans tous les scénarios"; FAIL=1; }
+echo "scénarios C/D/E ouverts directement dans Chrome (sans vérification d'application) : $(echo "$LAST_SOURCES" | grep -c '"mode":"browser"') sur 3"
+[ "$(echo "$LAST_SOURCES" | grep -c '"mode":"browser"')" -eq 3 ] || { echo "ÉCHEC : sans Internet, l'application doit ouvrir Chrome directement"; FAIL=1; }
 exit $FAIL
