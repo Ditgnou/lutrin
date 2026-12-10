@@ -28,11 +28,11 @@ state() {
   [ -z "$pid" ] && { echo '{"erreur":"application non lancée"}'; return; }
   adb forward --remove tcp:9222 >/dev/null 2>&1
   adb forward tcp:9222 localabstract:webview_devtools_remote_$pid >/dev/null 2>&1
-  (cd android/ci && node cdp.js)
+  (cd android/ci && timeout 25 node cdp.js)
 }
 wait_for() {       # $1 = motif attendu dans l'état ; $2 = nom ; renvoie 0 si trouvé en 60 s
   local s="" i
-  for i in $(seq 1 15); do sleep 4; s=$(state); echo "$s" | grep -q "$1" && break; done
+  for i in $(seq 1 10); do sleep 4; s=$(state); echo "$s" | grep -q "$1" && break; done
   echo "ÉTAT   [$2] : $s"
   if echo "$s" | grep -q "$1"; then echo "VERDICT [$2] : OK ✓"; return 0; fi
   echo "VERDICT [$2] : ÉCHEC ✗"; adb logcat -d | grep -E "Lutrin|FATAL EXCEPTION|AndroidRuntime|chromium.*(ERROR|Uncaught)" | tail -12; return 1
@@ -66,7 +66,11 @@ open_with autre.pdf
 wait_for '"titre":"autre"' "3 ouvrir avec B" || FAIL=1
 
 log "4. Bouton retour : lecteur -> bibliothèque -> sortie de l'application"
+adb logcat -c
 adb shell input keyevent KEYCODE_BACK; sleep 3
+echo "--- juste après le retour : $(adb shell pidof $PKG | tr -d '\r' | wc -w) processus ; au premier plan :"
+adb shell dumpsys activity activities | grep -E "topResumedActivity" | head -1
+adb logcat -d | grep -E "Lutrin|FATAL EXCEPTION|AndroidRuntime|chromium.*(ERROR|Uncaught)|ActivityTaskManager.*(finish|Destroy)" | tail -8 | cut -c1-220
 wait_for '"reader":false' "4a retour vers la bibliothèque" || FAIL=1
 echo "$(state)" | grep -q '"biblio":[2-9]' && echo "bibliothèque : au moins 2 partitions ✓" || { echo "bibliothèque incomplète"; FAIL=1; }
 adb shell input keyevent KEYCODE_BACK; sleep 3
