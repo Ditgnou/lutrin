@@ -11,8 +11,8 @@ android {
         minSdk 24
         targetSdk 35
         // Numéros fournis par la fabrication automatique (voir .github/workflows/native.yml)
-        versionCode (project.findProperty('vCode') ?: '1').toInteger()
-        versionName (project.findProperty('vName') ?: '0.1')
+        versionCode Integer.parseInt((project.findProperty('vCode') ?: '1').toString())
+        versionName (project.findProperty('vName') ?: '0.1').toString()
     }
 
     buildTypes {
