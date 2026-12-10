@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '39';
+const APP_VERSION = '40';
 
 // Dans l'application Android native, l'objet « LutrinNative » est fourni par l'application
 // (voir android-native/) ; dans Chrome il n'existe pas et tout fonctionne comme avant.
@@ -297,7 +297,7 @@ async function openDocument(meta, buf) {
     }).promise;
   } catch (e) {
     els.viewer.classList.remove('loading');
-    if (token === state.docToken) history.back();   // retour à la bibliothèque
+    if (token === state.docToken) navBack();   // retour à la bibliothèque
     if (e && e.name === 'PasswordException') throw new Error('Ce PDF est protégé par un mot de passe.');
     throw e;
   }
@@ -324,7 +324,7 @@ function showReader(on) {
     els.library.hidden = true;
     els.reader.hidden = false;
     // Le bouton « retour » d'Android ramènera à la bibliothèque
-    history.pushState({ reader: true }, '');
+    navPush({ reader: true });
     keepScreenOn(true);
   } else if (!on && !els.reader.hidden) {
     setImmersive(false);
@@ -344,16 +344,30 @@ function showReader(on) {
   }
 }
 
-els.btnBack.onclick = () => history.back();
-window.addEventListener('popstate', async () => {
+// « Retour » : Chrome passe par l'historique du navigateur ; l'application native appelle directement
+// onBack() (l'historique du navigateur ignore les étapes créées sans toucher de l'utilisateur).
+function navPush(state) { if (!NATIVE) history.pushState(state, ''); }
+function navBack() { if (NATIVE) onBack(); else history.back(); }
+els.btnBack.onclick = () => navBack();
+window.addEventListener('popstate', () => onBack());
+// Appelé par l'application Android quand on touche « retour » : renvoie true si Lutrin l'a traité
+window.lutrinBack = () => {
+  if (!els.dialog.hidden) return true;                 // boîte de dialogue ouverte : on répond d'abord
+  if (!els.exportDialog.hidden) { els.exportCancel.click(); return true; }
+  if (!els.annotPanel.hidden || !els.spreadMenu.hidden) { closePanels(); return true; }
+  if (document.body.classList.contains('immersive')) { setImmersive(false); return true; }
+  if (!els.pagesView.hidden || !els.reader.hidden) { onBack(); return true; }
+  return false;
+};
+async function onBack() {
   if (!els.pagesView.hidden) {                         // « retour » depuis les miniatures
     if (pv.modified) {
-      history.pushState({ pages: true }, '');
+      navPush({ pages: true }, '');
       const r = await ask('Pages modifiées', 'Enregistrer les changements dans la partition ?',
         [{ label: 'Annuler', value: 'cancel', subtle: true }, { label: 'Abandonner', value: 'drop' }, { label: 'Enregistrer', value: 'save', primary: true }]);
       if (r === 'cancel') return;
       if (r === 'save') await applyArrangement(); else setModified(false);
-      history.back();
+      navBack();
       return;
     }
     closePagesView();
@@ -361,9 +375,9 @@ window.addEventListener('popstate', async () => {
   }
   if (els.reader.hidden) return;
   if (hasTemp()) {
-    history.pushState({ reader: true }, '');     // on reste sur la partition le temps de répondre
+    navPush({ reader: true }, '');     // on reste sur la partition le temps de répondre
     const r = await resolveTemp(true);
-    if (r !== 'cancel') history.back();
+    if (r !== 'cancel') navBack();
     return;
   }
   showReader(false);
@@ -2192,7 +2206,7 @@ els.exportSave.onclick = async () => {
       a.href = URL.createObjectURL(file); a.download = file.name; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 10000);
       els.exportDialog.hidden = true; toast('Enregistré dans Téléchargements', 2500);
-      if (!els.pagesView.hidden) history.back();
+      if (!els.pagesView.hidden) navBack();
       return;
     }
     const dir = await getSaveDir(false);      // avant tout calcul : le toucher autorise le choix du dossier
@@ -2212,7 +2226,7 @@ els.exportSave.onclick = async () => {
     await wr.write(file); await wr.close();
     exportJob = null; els.exportDialog.hidden = true;
     toast(`Enregistré dans « ${dir.name} »`, 2500);
-    if (!els.pagesView.hidden) history.back();
+    if (!els.pagesView.hidden) navBack();
   } catch (e) {
     if (e && e.name === 'AbortError') { els.exportStatus.textContent = 'Choix du dossier annulé.'; return; }
     console.error(e);
@@ -2230,7 +2244,7 @@ els.exportShare.onclick = async () => {
     // Le titre sert d'objet au mail : sans « .pdf » (le fichier joint garde son extension)
     await navigator.share({ files: [file], title: file.name.replace(/\.pdf$/i, '') });
     exportJob = null; els.exportDialog.hidden = true;
-    if (!els.pagesView.hidden) history.back();
+    if (!els.pagesView.hidden) navBack();
   } catch (e) {
     if (e && e.name === 'AbortError') { els.exportStatus.textContent = ''; return; }
     console.error(e);
@@ -2269,7 +2283,7 @@ function openPagesView() {
   clearSelection();
   resetDraft();
   els.pagesView.hidden = false;
-  history.pushState({ pages: true }, '');          // « retour » ferme la vue
+  navPush({ pages: true }, '');          // « retour » ferme la vue
   const cur = els.pagesGrid.querySelector(`.thumb[data-key="${state.page}"]`);
   if (cur) cur.scrollIntoView({ block: 'center' });
 }
@@ -2340,7 +2354,7 @@ els.pagesAll.onclick = () => {
   els.pagesGrid.querySelectorAll('.thumb').forEach((c) => c.classList.toggle('on', all));
   updatePagesBar();
 };
-els.pagesClose.onclick = () => history.back();
+els.pagesClose.onclick = () => navBack();
 els.pagesExtract.onclick = () => {
   const items = pv.items.filter((it) => pv.chosen.has(it.key)).map(({ src, page }) => ({ src, page }));
   if (!items.length) return;

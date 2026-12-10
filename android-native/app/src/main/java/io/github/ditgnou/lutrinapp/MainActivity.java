@@ -193,8 +193,11 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (web != null && web.canGoBack()) web.goBack();       // la page gère le retour (bibliothèque, vues…)
-        else super.onBackPressed();
+        if (web == null || !pageReady) { finish(); return; }
+        // C'est Lutrin (la page) qui décide : fermer la partition, une fenêtre… ; sinon on quitte l'application
+        web.evaluateJavascript("window.lutrinBack ? window.lutrinBack() : false", value -> {
+            if (!"true".equals(value)) finish();
+        });
     }
 
     @Override
