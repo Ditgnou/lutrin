@@ -35,7 +35,7 @@ const SONDE = (url) => `(async () => {
   if (!pg) { console.log(JSON.stringify({ page: false, onglets: list.filter((x) => x.type === 'page').map((x) => x.url) })); return; }
   const ws = new WebSocket(pg.webSocketDebuggerUrl);
   const msgs = [];
-  const timer = setTimeout(() => { console.log(JSON.stringify({ erreur: 'délai', messages: msgs })); process.exit(0); }, sonde ? 40000 : 12000);
+  const timer = setTimeout(() => { console.log(JSON.stringify({ erreur: 'délai', messages: msgs })); process.exit(0); }, sonde || evalExpr ? 60000 : 12000);
   const send = (id, method, params = {}) => ws.send(JSON.stringify({ id, method, params }));
   ws.on('open', () => { send(10, 'Log.enable'); send(11, 'Runtime.enable'); setTimeout(() => send(1, 'Runtime.evaluate', { expression: sonde ? SONDE(sonde) : evalExpr ? evalExpr : EXPR, returnByValue: true, awaitPromise: true }), 1200); });
   ws.on('message', (m) => {

@@ -43,6 +43,14 @@ open_with() {      # $1 = fichier ; ouvre comme « Ouvrir avec → Lutrin »
     --grant-read-uri-permission -n $PKG/.MainActivity | tail -1
 }
 
+js() {             # exécute du JavaScript dans la page et affiche le résultat
+  local pid; pid=$(adb shell pidof $PKG | tr -d '\r' | awk '{print $1}')
+  adb forward --remove tcp:9222 >/dev/null 2>&1
+  adb forward tcp:9222 localabstract:webview_devtools_remote_$pid >/dev/null 2>&1
+  (cd android/ci && timeout 90 node cdp.js eval "$1")
+}
+DATA=/sdcard/Android/data/$PKG/files
+
 log "0. Préparation"
 python3 android/ci/make_pdf.py test.pdf "Partition A"
 python3 android/ci/make_pdf.py autre.pdf "Partition B"
@@ -64,6 +72,47 @@ echo "$(state)" | grep -q 'application native' && echo "source : application nat
 log "3. Ouvrir avec pendant que l'application tourne : seconde partition (nouveau fichier)"
 open_with autre.pdf
 wait_for '"titre":"autre"' "3 ouvrir avec B" || FAIL=1
+
+log "3b. Étape 3 : export de la bibliothèque dans un dossier, par le pont Android"
+js "(async () => { const { NativeDir } = await import('./native.js'); const dir = new NativeDir(LutrinNative.testDir(), 'essai', []);
+  window.__lutrinLib.exportLibraryTo(dir);
+  for (let i = 0; i < 150; i++) { await new Promise(r => setTimeout(r, 200)); if (!document.getElementById('dialog').hidden) break; }
+  const titre = document.getElementById('dialogTitle').textContent; document.querySelector('#dialogButtons button').click();
+  return JSON.stringify({ titre, index: LutrinNative.fileExists(dir.treeUri, JSON.stringify(['Lutrin-bibliotheque']), 'lutrin-bibliotheque.json') }); })()"
+echo "--- fichiers écrits :"; adb shell "ls -l $DATA/Lutrin-bibliotheque" | tail -5
+adb shell "head -c 8 $DATA/Lutrin-bibliotheque/test.pdf" | grep -q '%PDF-' && echo "PDF exporté valide ✓" || { echo "export invalide"; FAIL=1; }
+adb shell "grep -c version $DATA/Lutrin-bibliotheque/lutrin-bibliotheque.json" | grep -q '^1' && echo "index écrit ✓" || { echo "index absent"; FAIL=1; }
+
+log "3c. Étape 3 : « Sauvegarder » dans le fichier d'origine (annotation Ink écrite dans le PDF)"
+js "(async () => { const { NativeFileHandle } = await import('./native.js'); const { db } = window.__lutrinLib;
+  const id = (await db.all('meta')).find(m => m.name.startsWith('autre')).id;
+  await db.put('kv', new NativeFileHandle(LutrinNative.testDir() + '/sauvegarde.pdf', 'sauvegarde.pdf'), 'handle:' + id);
+  const v = document.getElementById('viewer'); const mk = (t, x) => new PointerEvent(t, { pointerId: 50, pointerType: 'pen', clientX: x, clientY: 400, pressure: 0.5, bubbles: true, buttons: t === 'pointerup' ? 0 : 1 });
+  v.dispatchEvent(mk('pointerdown', 120)); for (let x = 140; x <= 600; x += 20) v.dispatchEvent(mk('pointermove', x)); v.dispatchEvent(mk('pointerup', 600));
+  await new Promise(r => setTimeout(r, 900));
+  document.getElementById('btnSaveFile').click();
+  await new Promise(r => setTimeout(r, 4000));
+  return 'sauvegarde demandée'; })()"
+adb shell "ls -l $DATA/sauvegarde.pdf" | tail -1
+adb shell "head -c 8 $DATA/sauvegarde.pdf" | grep -q '%PDF-' && echo "fichier réécrit ✓" || { echo "fichier non écrit"; FAIL=1; }
+adb shell "grep -c LutrinStroke $DATA/sauvegarde.pdf" | grep -q '^[1-9]' && echo "annotation Ink présente dans le PDF ✓" || { echo "annotation absente"; FAIL=1; }
+
+log "3d. Étape 3 : partage (menu d'Android)"
+js "(async () => { await navigator.share({ files: [new File([new Uint8Array([37,80,68,70,45])], 'essai.pdf', { type: 'application/pdf' })], title: 'Objet essai' }); return 'partage lancé'; })()"
+sleep 4
+adb shell dumpsys activity activities | grep -E "topResumedActivity" | head -1
+adb shell dumpsys activity activities | grep -qiE "topResumedActivity.*(Chooser|Resolver|Intent)" && echo "menu Partager affiché ✓" || { echo "menu Partager non détecté"; FAIL=1; }
+adb shell "ls $(echo /data/data/$PKG)/cache/partage" 2>/dev/null | head -2
+adb shell input keyevent KEYCODE_BACK; sleep 3
+
+log "3e. Étape 3 : annulation du sélecteur de dossier (le choix ne doit rien casser)"
+js "window.__sel = 'attente'; window.showDirectoryPicker().then(() => window.__sel = 'choisi', e => window.__sel = e.name); 'sélecteur ouvert'"
+sleep 6
+adb shell dumpsys activity activities | grep -E "topResumedActivity" | head -1
+adb shell dumpsys activity activities | grep -qiE "topResumedActivity.*documentsui" && echo "sélecteur de dossier Android affiché ✓" || { echo "sélecteur non détecté"; FAIL=1; }
+adb shell input keyevent KEYCODE_BACK; sleep 4
+js "window.__sel" | grep -q AbortError && echo "annulation reconnue (AbortError) ✓" || { echo "annulation non reconnue : $(js 'window.__sel')"; FAIL=1; }
+wait_for '"reader":true' "3f partition toujours ouverte" || FAIL=1
 
 log "4. Bouton retour : lecteur -> bibliothèque -> sortie de l'application"
 adb logcat -c

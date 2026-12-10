@@ -12,6 +12,7 @@ on:
       - '.github/workflows/native.yml'
       - 'index.html'
       - 'app.js'
+      - 'native.js'
       - 'style.css'
       - 'lib/**'
       - 'icons/**'

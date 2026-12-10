@@ -25,6 +25,9 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import android.util.Base64;
+import androidx.core.content.FileProvider;
+import androidx.documentfile.provider.DocumentFile;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -32,6 +35,7 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.webkit.WebViewAssetLoader;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
@@ -39,6 +43,11 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.FileOutputStream;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import android.content.UriPermission;
 import java.security.SecureRandom;
 import java.util.ArrayDeque;
 import java.util.HashMap;
@@ -78,6 +87,11 @@ public class MainActivity extends Activity {
     private final ArrayDeque<Incoming> pending = new ArrayDeque<>();
     private final SecureRandom random = new SecureRandom();
     private ValueCallback<Uri[]> chooserCallback;
+    private static final int REQ_DIR = 12, REQ_PDF = 13;
+    private int dirCallId = -1, pdfCallId = -1;
+    private final Map<Integer, OutputStream> writers = new ConcurrentHashMap<>();
+    private final Map<Integer, File> writerFiles = new ConcurrentHashMap<>();
+    private final AtomicInteger writerSeq = new AtomicInteger(1);
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -175,6 +189,30 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_DIR) {
+            int id = dirCallId; dirCallId = -1;
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                Uri tree = data.getData();
+                persist(tree, data);
+                DocumentFile d = DocumentFile.fromTreeUri(this, tree);
+                try {
+                    resolveCall(id, new JSONObject().put("uri", tree.toString()).put("name", d != null && d.getName() != null ? d.getName() : "dossier"));
+                } catch (Exception e) { resolveCall(id, null); }
+            } else resolveCall(id, null);
+            return;
+        }
+        if (requestCode == REQ_PDF) {
+            int id = pdfCallId; pdfCallId = -1;
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                Uri u = data.getData();
+                persist(u, data);
+                String name = displayName(u);
+                try {
+                    resolveCall(id, new JSONObject().put("uri", u.toString()).put("name", name).put("token", registerDoc(u, name)));
+                } catch (Exception e) { resolveCall(id, null); }
+            } else resolveCall(id, null);
+            return;
+        }
         if (requestCode == REQ_CHOOSER && chooserCallback != null) {
             Uri[] result = null;
             if (resultCode == RESULT_OK && data != null) {
@@ -188,6 +226,31 @@ public class MainActivity extends Activity {
             }
             chooserCallback.onReceiveValue(result);
             chooserCallback = null;
+        }
+    }
+
+    /** Répond à un appel JavaScript asynchrone (window.__nativeResult dans native.js). */
+    private void resolveCall(int callId, JSONObject result) {
+        final String js = "window.__nativeResult(" + callId + "," + (result == null ? "null" : JSONObject.quote(result.toString())) + ")";
+        runOnUiThread(() -> web.evaluateJavascript(js, null));
+    }
+
+    private String registerDoc(Uri uri, String name) {
+        byte[] raw = new byte[12];
+        random.nextBytes(raw);
+        StringBuilder tok = new StringBuilder();
+        for (byte b : raw) tok.append(String.format(Locale.ROOT, "%02x", b));
+        Incoming in = new Incoming(uri, name, tok.toString());
+        synchronized (docs) { docs.put(in.token, in); }
+        return in.token;
+    }
+
+    private void persist(Uri uri, Intent data) {
+        try {
+            getContentResolver().takePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (Throwable t) {
+            Log.w(TAG, "Permission durable impossible pour " + uri, t);
         }
     }
 
@@ -234,11 +297,45 @@ public class MainActivity extends Activity {
         StringBuilder tok = new StringBuilder();
         for (byte b : raw) tok.append(String.format(Locale.ROOT, "%02x", b));
         Incoming in = new Incoming(uri, displayName(uri), tok.toString());
+        tryPersist(uri, intent);
         synchronized (docs) {
             docs.put(in.token, in);
             pending.add(in);
         }
         notifyIncoming();
+    }
+
+    private void tryPersist(Uri uri, Intent intent) {
+        if ((intent.getFlags() & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) == 0) return;
+        persist(uri, intent);
+    }
+
+    private boolean hasWritePermission(String uri) {
+        for (UriPermission p : getContentResolver().getPersistedUriPermissions()) {
+            if (p.getUri().toString().equals(uri) && p.isWritePermission()) return true;
+        }
+        return false;
+    }
+
+    private DocumentFile walk(String treeUri, String pathJson, boolean create) throws Exception {
+        DocumentFile cur = DocumentFile.fromTreeUri(this, Uri.parse(treeUri));
+        if (cur == null) throw new IOException("Dossier inaccessible");
+        JSONArray path = new JSONArray(pathJson);
+        for (int i = 0; i < path.length(); i++) {
+            String seg = path.getString(i);
+            DocumentFile next = cur.findFile(seg);
+            if (next == null && create) next = cur.createDirectory(seg);
+            if (next == null || !next.isDirectory()) throw new IOException("Sous-dossier introuvable : " + seg);
+            cur = next;
+        }
+        return cur;
+    }
+
+    private int addWriter(OutputStream os, File cacheFile) {
+        int id = writerSeq.getAndIncrement();
+        writers.put(id, os);
+        if (cacheFile != null) writerFiles.put(id, cacheFile);
+        return id;
     }
 
     private void notifyIncoming() {
@@ -316,6 +413,19 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ pont JavaScript
 
+    private boolean isDebuggable() {
+        return (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+    }
+
+    /** Dossier d'essai « file:/// » (versions de test uniquement). */
+    private File testFile(String treeUri, String pathJson, String name) throws Exception {
+        if (!isDebuggable()) throw new SecurityException("réservé aux tests");
+        File f = new File(Uri.parse(treeUri).getPath());
+        JSONArray path = new JSONArray(pathJson);
+        for (int i = 0; i < path.length(); i++) f = new File(f, path.getString(i).replace("/", "_"));
+        return name == null ? f : new File(f, name);
+    }
+
     private final class Bridge {
         /** Prochain PDF reçu (JSON {token, name}) ou chaîne vide. */
         @JavascriptInterface
@@ -324,7 +434,8 @@ public class MainActivity extends Activity {
             synchronized (docs) { in = pending.poll(); }
             if (in == null) return "";
             try {
-                return new JSONObject().put("token", in.token).put("name", in.name).toString();
+                return new JSONObject().put("token", in.token).put("name", in.name)
+                        .put("uri", in.uri.toString()).put("writable", hasWritePermission(in.uri.toString())).toString();
             } catch (Exception e) {
                 return "";
             }
@@ -359,6 +470,171 @@ public class MainActivity extends Activity {
                 if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             });
+        }
+
+
+        // ---------------------------------------------------------------- dossiers et fichiers (équivalents de Chrome)
+
+        /** Choix d'un dossier (droit durable). Réponse asynchrone : {uri, name} ou null. */
+        @JavascriptInterface
+        public void chooseDir(final int callId) {
+            runOnUiThread(() -> {
+                dirCallId = callId;
+                Intent in = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                in.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                try { startActivityForResult(in, REQ_DIR); }
+                catch (ActivityNotFoundException e) { dirCallId = -1; resolveCall(callId, null); }
+            });
+        }
+
+        /** Choix d'un fichier PDF existant (droit durable de lecture ET d'écriture). Réponse : {uri, name, token} ou null. */
+        @JavascriptInterface
+        public void pickPdf(final int callId) {
+            runOnUiThread(() -> {
+                pdfCallId = callId;
+                Intent in = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                in.addCategory(Intent.CATEGORY_OPENABLE);
+                in.setType("application/pdf");
+                in.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                try { startActivityForResult(in, REQ_PDF); }
+                catch (ActivityNotFoundException e) { pdfCallId = -1; resolveCall(callId, null); }
+            });
+        }
+
+        /** Jeton pour relire un fichier déjà connu (fetch('/__native/doc/<jeton>')). */
+        @JavascriptInterface
+        public String registerUri(String uri) {
+            Uri u = Uri.parse(uri);
+            return registerDoc(u, displayName(u));
+        }
+
+        @JavascriptInterface
+        public boolean hasPermission(String uri) {
+            if (uri.startsWith("file:///")) return isDebuggable();
+            return hasWritePermission(uri);
+        }
+
+        @JavascriptInterface
+        public String ensureDir(String treeUri, String pathJson) {
+            try {
+                if (treeUri.startsWith("file:///")) { File d = testFile(treeUri, pathJson, null); return d.isDirectory() || d.mkdirs() ? "ok" : "err:mkdirs"; }
+                walk(treeUri, pathJson, true);
+                return "ok";
+            } catch (Throwable t) { return "err:" + t.getMessage(); }
+        }
+
+        @JavascriptInterface
+        public boolean fileExists(String treeUri, String dirPathJson, String name) {
+            try {
+                if (treeUri.startsWith("file:///")) return testFile(treeUri, dirPathJson, name).exists();
+                return walk(treeUri, dirPathJson, false).findFile(name) != null;
+            } catch (Throwable t) { return false; }
+        }
+
+        /** Ouvre (ou crée) un fichier dans un dossier choisi ; renvoie l'identifiant d'écriture, ou -1. */
+        @JavascriptInterface
+        public int beginWriteTree(String treeUri, String dirPathJson, String name, String mime) {
+            try {
+                if (treeUri.startsWith("file:///")) {
+                    File f = testFile(treeUri, dirPathJson, name);
+                    //noinspection ResultOfMethodCallIgnored
+                    f.getParentFile().mkdirs();
+                    return addWriter(new FileOutputStream(f), null);
+                }
+                DocumentFile dir = walk(treeUri, dirPathJson, true);
+                DocumentFile f = dir.findFile(name);
+                if (f == null) f = dir.createFile(mime, name);
+                if (f == null || f.isDirectory()) return -1;
+                OutputStream os = getContentResolver().openOutputStream(f.getUri(), "wt");
+                return os == null ? -1 : addWriter(os, null);
+            } catch (Throwable t) {
+                Log.w(TAG, "beginWriteTree", t);
+                return -1;
+            }
+        }
+
+        /** Ouvre un fichier existant (choisi avec pickPdf ou reçu) pour le réécrire entièrement. */
+        @JavascriptInterface
+        public int beginWriteUri(String uri) {
+            try {
+                OutputStream os = getContentResolver().openOutputStream(Uri.parse(uri), "wt");
+                return os == null ? -1 : addWriter(os, null);
+            } catch (Throwable t) {
+                Log.w(TAG, "beginWriteUri", t);
+                return -1;
+            }
+        }
+
+        /** Fichier temporaire à partager. */
+        @JavascriptInterface
+        public int beginWriteCache(String name) {
+            try {
+                File dir = new File(getCacheDir(), "partage");
+                //noinspection ResultOfMethodCallIgnored
+                dir.mkdirs();
+                File[] old = dir.listFiles();
+                if (old != null) for (File f : old) if (System.currentTimeMillis() - f.lastModified() > 3600_000L) f.delete();
+                File f = new File(dir, name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_"));
+                return addWriter(new FileOutputStream(f), f);
+            } catch (Throwable t) {
+                Log.w(TAG, "beginWriteCache", t);
+                return -1;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean writeChunk(int id, String base64) {
+            OutputStream os = writers.get(id);
+            if (os == null) return false;
+            try {
+                os.write(Base64.decode(base64, Base64.NO_WRAP));
+                return true;
+            } catch (Throwable t) {
+                Log.w(TAG, "writeChunk", t);
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public String endWrite(int id) {
+            OutputStream os = writers.remove(id);
+            if (os == null) return "err:inconnu";
+            try {
+                os.flush();
+                os.close();
+                return "ok";
+            } catch (Throwable t) {
+                return "err:" + t.getMessage();
+            }
+        }
+
+        /** Menu « Partager » d'Android pour un fichier écrit avec beginWriteCache. */
+        @JavascriptInterface
+        public String shareCache(String name, String subject, String mime) {
+            try {
+                File f = new File(new File(getCacheDir(), "partage"), name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_"));
+                if (!f.isFile()) return "err:fichier absent";
+                final Uri u = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", f);
+                final Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType(mime);
+                send.putExtra(Intent.EXTRA_STREAM, u);
+                send.putExtra(Intent.EXTRA_SUBJECT, subject);
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                runOnUiThread(() -> startActivity(Intent.createChooser(send, subject)));
+                return "ok";
+            } catch (Throwable t) {
+                return "err:" + t.getMessage();
+            }
+        }
+
+        /** Dossier d'essai (versions de test uniquement) : évite d'avoir à piloter le sélecteur Android. */
+        @JavascriptInterface
+        public String testDir() {
+            if (!isDebuggable()) return "";
+            File d = getExternalFilesDir(null);
+            return d == null ? "" : Uri.fromFile(d).toString();
         }
 
         /** Ferme l'application (retour depuis la bibliothèque). */

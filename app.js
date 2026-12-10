@@ -4,11 +4,13 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '40';
+const APP_VERSION = '41';
 
 // Dans l'application Android native, l'objet « LutrinNative » est fourni par l'application
 // (voir android-native/) ; dans Chrome il n'existe pas et tout fonctionne comme avant.
 const NATIVE = typeof window.LutrinNative !== 'undefined';
+// Dossiers, fichiers et partage de l'application native (reproduit les fonctions de Chrome)
+const nativeFs = NATIVE ? await import('./native.js') : null;
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
@@ -134,7 +136,10 @@ const db = {
       t.onerror = () => reject(t.error);
     });
   },
-  get: (s, k) => db.tx(s, 'readonly', (st) => st.get(k)),
+  get: async (s, k) => {
+    const v = await db.tx(s, 'readonly', (st) => st.get(k));
+    return nativeFs ? nativeFs.rehydrate(v) : v;        // poignées de dossiers / fichiers de l'application native
+  },
   put: (s, v, k) => db.tx(s, 'readwrite', (st) => st.put(v, k)),
   del: (s, k) => db.tx(s, 'readwrite', (st) => st.delete(k)),
   all: (s) => db.tx(s, 'readonly', (st) => st.getAll()),
@@ -2810,7 +2815,7 @@ async function exportLibraryTo(root) {
     [{ label: 'OK', value: 'ok', primary: true }]);
 }
 els.libExport.onclick = exportLibrary;
-window.__lutrinLib = { exportLibraryTo };
+window.__lutrinLib = { exportLibraryTo, db };
 
 /* =====================================================================
    PDF reçus de l'extérieur
@@ -2946,13 +2951,15 @@ window.lutrinIncoming = async () => {
   for (;;) {
     const raw = window.LutrinNative.takePendingOpen();
     if (!raw) return;
-    const { token, name } = JSON.parse(raw);
+    const { token, name, uri, writable } = JSON.parse(raw);
     try {
       const res = await fetch('/__native/doc/' + token, { cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const blob = await res.blob();
       window.__lutrinSource = 'application native (' + Math.round(blob.size / 1024) + ' Ko)';
-      await openFile(new File([blob], name, { type: 'application/pdf' }));
+      // Si Android a donné un droit d'écriture durable sur ce fichier, « Sauvegarder » pourra y écrire directement
+      const handle = writable && uri ? new nativeFs.NativeFileHandle(uri, name) : null;
+      await openFile(new File([blob], name, { type: 'application/pdf' }), undefined, handle);
     } catch (e) {
       console.warn('PDF reçu', e);
       await ask('PDF illisible', "Lutrin n'a pas pu lire ce fichier : " + (e.message || e), [{ label: 'OK', value: 'ok', primary: true }]);
