@@ -111,7 +111,7 @@ adb shell "head -c 8 $DATA/sauvegarde.pdf" | grep -q '%PDF-' && echo "fichier r�
 adb shell "grep -c LutrinStroke $DATA/sauvegarde.pdf" | grep -q '^[1-9]' && echo "annotation Ink présente dans le PDF ✓" || { echo "annotation absente"; FAIL=1; }
 
 log "3c2. PDF reçu par « Ouvrir avec » SANS droit d'écriture : Sauvegarder enregistre sous le même nom dans le dossier habituel, sans question"
-adb shell "rm -f $DATA/autre.pdf"
+adb shell "rm -f $DATA/autre.pdf; rm -rf $DATA/Lutrin-bibliotheque"      # (la copie exportée en 3b contient aussi un autre.pdf)
 js "(async () => { const { NativeDir } = await import('./native.js'); const { db } = window.__lutrinLib;
   const id = (await db.all('meta')).find(m => m.name.startsWith('autre')).id;
   await db.del('kv', 'handle:' + id);                                   // aucun droit d'écriture sur le fichier reçu
