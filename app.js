@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '43';
+const APP_VERSION = '44';
 
 // Dans l'application Android native, l'objet « LutrinNative » est fourni par l'application
 // (voir android-native/) ; dans Chrome il n'existe pas et tout fonctionne comme avant.
@@ -3015,3 +3015,35 @@ if (NATIVE) window.lutrinIncoming();
 openSharedFile();
 openFromLocalServer();
 showSlider(sliderOn);
+
+// Application native : mises à jour automatiques (téléchargées quand il y a de la connexion, prises en compte au lancement suivant)
+async function nativeAutoUpdate() {
+  if (!NATIVE || !navigator.onLine) return;
+  try {
+    const base = 'https://ditgnou.github.io/lutrin/';
+    const sw = await (await fetch(base + 'sw.js?r=' + Date.now(), { cache: 'no-store' })).text();
+    const remote = (sw.match(/const VERSION = '(lutrin-v\d+)'/) || [])[1];
+    const current = window.LutrinNative.webVersion();
+    const num = v => parseInt(String(v).replace(/\D/g, ''), 10) || 0;
+    if (!remote || num(remote) <= num(current)) return;
+    const files = ['index.html', 'app.js', 'native.js', 'style.css', 'manifest.webmanifest'];
+    const got = {};
+    for (const f of files) {
+      const r = await fetch(base + f + '?v=' + remote, { cache: 'no-store' });
+      if (!r.ok) throw new Error(f + ' ' + r.status);
+      got[f] = await r.text();
+      if (got[f].length < 200) throw new Error(f + ' trop court');
+    }
+    if (!got['app.js'].includes("APP_VERSION = '" + num(remote) + "'")) throw new Error('app.js incohérent');
+    if (!window.LutrinNative.updateBegin()) throw new Error('début impossible');
+    for (const f of files) if (!window.LutrinNative.updatePut(f, got[f])) throw new Error('écriture ' + f);
+    if (!window.LutrinNative.updateCommit(remote)) throw new Error('validation impossible');
+    window.__lutrinUpdate = remote;
+    toast('Mise à jour téléchargée : elle sera active au prochain lancement.', 5000);
+  } catch (e) {
+    console.warn('mise à jour automatique', e);
+    window.__lutrinUpdateError = String(e && e.message || e);
+  }
+}
+if (NATIVE) setTimeout(nativeAutoUpdate, 6000);
+window.__lutrinNativeAutoUpdate = nativeAutoUpdate;

@@ -203,5 +203,15 @@ wait_for '"reader":true' "5a redémarrage + avion, ouvrir avec" || FAIL=1
 adb shell input keyevent KEYCODE_BACK; sleep 3
 wait_for '"biblio":[2-9]' "5b bibliothèque conservée après redémarrage" || FAIL=1
 
+log "6. Mise à jour automatique : des fichiers plus récents déposés sont utilisés au lancement suivant"
+js "(async () => { const L = window.LutrinNative; const fs = ['index.html','app.js','native.js','style.css','manifest.webmanifest'];
+  if (!L.updateBegin()) return 'début refusé';
+  for (const f of fs) { let t = await (await fetch('/' + f)).text(); if (f === 'app.js') t = t.replace(/APP_VERSION = '\\d+'/, \"APP_VERSION = '999'\"); if (!L.updatePut(f, t)) return 'écriture ' + f; }
+  return L.updateCommit('lutrin-v999') ? 'déposé ' + L.webVersion() : 'validation refusée'; })()"
+adb shell am force-stop $PKG; sleep 3
+adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+wait_for 'version 999' "6a nouvelle version utilisée au lancement" || FAIL=1
+js "window.LutrinNative.webVersion()" | grep -q "lutrin-v999" && echo "version annoncée par l'application ✓" || { echo "version non annoncée"; FAIL=1; }
+
 log "BILAN"; [ $FAIL -eq 0 ] && echo "TOUT EST OK" || echo "ÉCHEC"
 exit $FAIL

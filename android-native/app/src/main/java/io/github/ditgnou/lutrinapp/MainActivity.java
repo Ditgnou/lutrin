@@ -422,8 +422,30 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ fichiers servis à la page
 
-    private File updateDir() {                       // mises à jour automatiques (étape ultérieure)
-        return new File(getFilesDir(), "www-courant");
+    private static void deleteTree(File f) {
+        File[] kids = f.listFiles();
+        if (kids != null) for (File k : kids) deleteTree(k);
+        f.delete();
+    }
+
+    private int bundledNumber() {
+        try (InputStream is = getAssets().open("www/version.txt")) {
+            return Integer.parseInt(new String(is.readAllBytes(), "UTF-8").replaceAll("\\D", ""));
+        } catch (Throwable t) { return 0; }
+    }
+
+    private static int numberIn(File f) {
+        try (InputStream is = new FileInputStream(f)) {
+            return Integer.parseInt(new String(is.readAllBytes(), "UTF-8").replaceAll("\\D", ""));
+        } catch (Throwable t) { return -1; }
+    }
+
+    /** Dossier des fichiers téléchargés : utilisé seulement s'il est complet et plus récent que ceux de l'application. */
+    private File updateDir() {
+        File d = new File(getFilesDir(), "www-courant");
+        File v = new File(d, "version.txt");
+        if (v.isFile() && numberIn(v) > bundledNumber()) return d;
+        return new File(getFilesDir(), "www-inutilise");
     }
 
     private static String mime(String path) {
@@ -505,6 +527,48 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 return "";
             }
+        }
+
+        /** Mise à jour automatique : début (dossier de travail vide). */
+        @JavascriptInterface
+        public boolean updateBegin() {
+            try {
+                File st = new File(getFilesDir(), "www-nouveau");
+                deleteTree(st);
+                return st.mkdirs();
+            } catch (Throwable t) { return false; }
+        }
+
+        /** Mise à jour automatique : dépose un fichier texte (contenu en UTF-8). */
+        @JavascriptInterface
+        public boolean updatePut(String name, String text) {
+            try {
+                if (name.contains("..") || name.startsWith("/")) return false;
+                File f = new File(new File(getFilesDir(), "www-nouveau"), name);
+                f.getParentFile().mkdirs();
+                try (OutputStream os = new java.io.FileOutputStream(f)) { os.write(text.getBytes("UTF-8")); }
+                return true;
+            } catch (Throwable t) { return false; }
+        }
+
+        /** Mise à jour automatique : fin ; le numéro de version est écrit en dernier (= mise à jour complète). */
+        @JavascriptInterface
+        public boolean updateCommit(String version) {
+            try {
+                File st = new File(getFilesDir(), "www-nouveau");
+                try (OutputStream os = new java.io.FileOutputStream(new File(st, "version.txt"))) { os.write(version.getBytes("UTF-8")); }
+                File cur = new File(getFilesDir(), "www-courant");
+                deleteTree(cur);
+                return st.renameTo(cur);
+            } catch (Throwable t) { return false; }
+        }
+
+        /** Version des fichiers réellement utilisés (téléchargés ou embarqués). */
+        @JavascriptInterface
+        public String webVersion() {
+            File v = new File(updateDir(), "version.txt");
+            if (v.isFile()) { try (InputStream is = new FileInputStream(v)) { return new String(is.readAllBytes(), "UTF-8").trim(); } catch (Throwable ignored) { } }
+            try (InputStream is = getAssets().open("www/version.txt")) { return new String(is.readAllBytes(), "UTF-8").trim(); } catch (Throwable t) { return ""; }
         }
 
         @JavascriptInterface
