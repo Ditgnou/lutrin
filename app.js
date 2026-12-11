@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '49';
+const APP_VERSION = '50';
 
 // Dans l'application Android native, l'objet « LutrinNative » est fourni par l'application
 // (voir android-native/) ; dans Chrome il n'existe pas et tout fonctionne comme avant.
@@ -3128,15 +3128,18 @@ openFromLocalServer();
 showSlider(sliderOn);
 
 // Application native : mises à jour automatiques (téléchargées quand il y a de la connexion, prises en compte au lancement suivant)
-async function nativeAutoUpdate() {
-  if (!NATIVE || !navigator.onLine) return;
+async function nativeAutoUpdate(report) {
+  if (!NATIVE) return;
+  const say = (t) => { if (report) report(t); };
+  if (!navigator.onLine) { say('Pas de connexion Internet.'); return; }
   try {
     const base = 'https://ditgnou.github.io/lutrin/';
     const sw = await (await fetch(base + 'sw.js?r=' + Date.now(), { cache: 'no-store' })).text();
     const remote = (sw.match(/const VERSION = '(lutrin-v\d+)'/) || [])[1];
     const current = window.LutrinNative.webVersion();
     const num = v => parseInt(String(v).replace(/\D/g, ''), 10) || 0;
-    if (!remote || num(remote) <= num(current)) return;
+    if (!remote) throw new Error('version du site illisible');
+    if (num(remote) <= num(current)) { say('Déjà à jour (version ' + num(current) + ').'); return; }
     const files = ['index.html', 'app.js', 'native.js', 'style.css', 'manifest.webmanifest'];
     const got = {};
     for (const f of files) {
@@ -3150,11 +3153,25 @@ async function nativeAutoUpdate() {
     for (const f of files) if (!window.LutrinNative.updatePut(f, got[f])) throw new Error('écriture ' + f);
     if (!window.LutrinNative.updateCommit(remote)) throw new Error('validation impossible');
     window.__lutrinUpdate = remote;
-    toast('Mise à jour téléchargée : elle sera active au prochain lancement.', 5000);
+    if (report) say('Version ' + num(remote) + ' téléchargée.'); else toast('Mise à jour téléchargée : elle sera active au prochain lancement.', 5000);
+    return remote;
   } catch (e) {
     console.warn('mise à jour automatique', e);
     window.__lutrinUpdateError = String(e && e.message || e);
+    say('Échec : ' + window.__lutrinUpdateError);
   }
 }
 if (NATIVE) setTimeout(nativeAutoUpdate, 6000);
 window.__lutrinNativeAutoUpdate = nativeAutoUpdate;
+if (NATIVE) {
+  els.btnUpdate = document.getElementById('btnUpdate'); els.btnUpdate.hidden = false;
+  els.btnUpdate.onclick = async () => {
+    els.btnUpdate.disabled = true; els.libExportStatus.textContent = 'Recherche…';
+    const got = await nativeAutoUpdate((t) => { els.libExportStatus.textContent = t; });
+    els.btnUpdate.disabled = false;
+    if (got) {
+      const r = await ask('Mise à jour prête', 'Lutrin doit redémarrer pour utiliser la nouvelle version.', [{ label: 'Plus tard', value: 'no', subtle: true }, { label: 'Redémarrer', value: 'yes', primary: true }]);
+      if (r === 'yes') window.LutrinNative.restartApp();
+    }
+  };
+}

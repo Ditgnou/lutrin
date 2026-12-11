@@ -571,6 +571,20 @@ public class MainActivity extends Activity {
             try (InputStream is = getAssets().open("www/version.txt")) { return new String(is.readAllBytes(), "UTF-8").trim(); } catch (Throwable t) { return ""; }
         }
 
+        /** Relance complètement l'application (prend en compte une mise à jour téléchargée). */
+        @JavascriptInterface
+        public void restartApp() {
+            runOnUiThread(() -> {
+                Intent i = getPackageManager().getLaunchIntentForPackage(getPackageName());
+                if (i != null) {
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                    startActivity(i);
+                }
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    () -> android.os.Process.killProcess(android.os.Process.myPid()), 400);
+            });
+        }
+
         @JavascriptInterface
         public String version() {
             try {
