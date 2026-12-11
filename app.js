@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '47';
+const APP_VERSION = '48';
 
 // Dans l'application Android native, l'objet « LutrinNative » est fourni par l'application
 // (voir android-native/) ; dans Chrome il n'existe pas et tout fonctionne comme avant.
@@ -2758,6 +2758,7 @@ async function saveToFile() {
       const hit = await findIn(dir, 4);
       handle = hit ? hit.handle : await dir.getFileHandle(fname, { create: true });
       target = hit ? hit.dir.name : dir.name;
+      await db.put('kv', handle, 'handle:' + state.meta.id).catch(() => {});      // la fois suivante : emplacement connu, aucune recherche
     } else if (!handle) {
       if (!('showOpenFilePicker' in window)) { toast('Sauvegarde dans le fichier non disponible sur cet appareil', 3000); return; }
       const r = await ask('Où est ce fichier ?',

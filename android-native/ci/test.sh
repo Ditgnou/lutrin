@@ -126,11 +126,13 @@ adb shell "ls -l $DATA/autre.pdf" | tail -1
 adb shell "grep -c LutrinStroke $DATA/autre.pdf" | grep -q '^[1-9]' && echo "enregistré sous le même nom, annotation présente, sans question ✓" || { echo "non enregistré"; FAIL=1; }
 
 log "3c2b. Le fichier du même nom existe dans un SOUS-dossier du dossier choisi : c'est lui qui est remplacé (pas de doublon)"
+js "(async () => { const { db } = window.__lutrinLib; const id = (await db.all('meta')).find(m => m.name.startsWith('autre')).id; await db.del('kv', 'handle:' + id); return 'oublié'; })()"
 adb shell "mkdir -p $DATA/sous && cp $DATA/autre.pdf $DATA/sous/autre.pdf && rm -f $DATA/autre.pdf && echo -n > $DATA/sous/autre.pdf"
 js "(async () => { document.getElementById('btnSaveFile').click(); await new Promise(r => setTimeout(r, 4000)); return 'clic'; })()"
 adb shell "grep -c LutrinStroke $DATA/sous/autre.pdf" | grep -q '^[1-9]' && echo "fichier du sous-dossier remplacé ✓" || { echo "sous-dossier non remplacé"; FAIL=1; }
 adb shell "ls $DATA/autre.pdf" 2>&1 | grep -q "No such" && echo "aucun doublon à la racine ✓" || { echo "doublon créé"; FAIL=1; }
 adb shell "rm -rf $DATA/sous"
+js "(async () => { const { db } = window.__lutrinLib; const id = (await db.all('meta')).find(m => m.name.startsWith('autre')).id; const h = await db.get('kv', 'handle:' + id); await db.del('kv', 'handle:' + id); return h && h.name; })()" | grep -q autre && echo "emplacement retenu pour les enregistrements suivants ✓" || { echo "emplacement non retenu"; FAIL=1; }
 
 log "3c3. Dossier habituel pas encore choisi : une seule demande claire, et l'annulation ne casse rien"
 js "(async () => { const { db } = window.__lutrinLib; await db.del('kv', 'saveDir');

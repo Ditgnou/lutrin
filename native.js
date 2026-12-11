@@ -78,7 +78,9 @@ export class NativeDir {
   }
 }
 class NativeTreeFile {
-  constructor(dir, name) { this.kind = 'file'; this.dir = dir; this.name = name; }
+  constructor(dir, name) { this._native = 'tree'; this.kind = 'file'; this.dir = dir; this.name = name; }
+  async queryPermission() { return this.dir.queryPermission(); }
+  async requestPermission() { return this.dir.requestPermission(); }
   async getFile() {
     const token = N.treeFileToken(this.dir.treeUri, JSON.stringify(this.dir.path), this.name);
     if (!token) throw notFound(this.name);
@@ -129,6 +131,7 @@ export class NativePathHandle {
 // Les poignées stockées dans la base (IndexedDB) perdent leurs méthodes : on les reconstitue
 export function rehydrate(v) {
   if (v && v._native === 'dir') return new NativeDir(v.treeUri, v.name, v.path || []);
+  if (v && v._native === 'tree') return new NativeTreeFile(new NativeDir(v.dir.treeUri, v.dir.name, v.dir.path || []), v.name);
   if (v && v._native === 'file') return new NativeFileHandle(v.uri, v.name);
   if (v && v._native === 'path') return new NativePathHandle(v.path, v.name);
   return v;
