@@ -26,6 +26,9 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
 import android.util.Base64;
+import android.os.Environment;
+import android.provider.DocumentsContract;
+import android.provider.Settings;
 import androidx.core.content.FileProvider;
 import androidx.documentfile.provider.DocumentFile;
 import androidx.core.graphics.Insets;
@@ -92,6 +95,8 @@ public class MainActivity extends Activity {
     private final Map<Integer, OutputStream> writers = new ConcurrentHashMap<>();
     private final Map<Integer, File> writerFiles = new ConcurrentHashMap<>();
     private final AtomicInteger writerSeq = new AtomicInteger(1);
+    private final Map<Integer, File[]> writerRename = new ConcurrentHashMap<>();   // id -> {temporaire, destination}
+    private int allFilesCallId = -1;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -340,6 +345,57 @@ public class MainActivity extends Activity {
         return cur;
     }
 
+    private boolean hasAllFiles() {
+        return Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (allFilesCallId >= 0) {                      // retour des réglages « Accès à tous les fichiers »
+            int id = allFilesCallId;
+            allFilesCallId = -1;
+            try { resolveCall(id, new JSONObject().put("granted", hasAllFiles())); } catch (Exception e) { resolveCall(id, null); }
+        }
+    }
+
+    /** Chemin réel du fichier derrière une adresse « content:// », ou null si on ne peut pas le savoir avec certitude. */
+    private String resolveFilePath(Uri uri) {
+        String candidate = null;
+        try {
+            if ("file".equals(uri.getScheme())) candidate = uri.getPath();
+            String auth = uri.getAuthority();
+            if (candidate == null && "com.android.externalstorage.documents".equals(auth)) {
+                String id = DocumentsContract.getDocumentId(uri);
+                int i = id.indexOf(':');
+                String vol = id.substring(0, i), rel = id.substring(i + 1);
+                candidate = ("primary".equalsIgnoreCase(vol) ? "/storage/emulated/0/" : "/storage/" + vol + "/") + rel;
+            }
+            if (candidate == null && auth != null && auth.contains("files.provider")) {       // Files de Google
+                String dec = Uri.decode(uri.getEncodedPath());
+                int k = dec.indexOf("file://");
+                if (k >= 0) candidate = dec.substring(k + 7);
+            }
+            if (candidate == null) {                                                           // MediaStore, Téléchargements…
+                try (Cursor c = getContentResolver().query(uri, new String[]{"_data"}, null, null, null)) {
+                    if (c != null && c.moveToFirst() && c.getString(0) != null && c.getString(0).startsWith("/")) candidate = c.getString(0);
+                } catch (Throwable ignored) { /* colonne absente */ }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "resolveFilePath", t);
+        }
+        if (candidate == null || !candidate.startsWith("/storage/")) return null;
+        // Vérification : le fichier existe et c'est bien celui qu'on a ouvert (même taille)
+        File f = new File(candidate);
+        if (!f.isFile() || !f.getName().toLowerCase(Locale.ROOT).endsWith(".pdf")) return null;
+        long size = -1;
+        try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) size = c.getLong(0);
+        } catch (Throwable ignored) { /* taille inconnue */ }
+        if (size >= 0 && f.length() != size) return null;
+        return candidate;
+    }
+
     private int addWriter(OutputStream os, File cacheFile) {
         int id = writerSeq.getAndIncrement();
         writers.put(id, os);
@@ -444,7 +500,8 @@ public class MainActivity extends Activity {
             if (in == null) return "";
             try {
                 return new JSONObject().put("token", in.token).put("name", in.name)
-                        .put("uri", in.uri.toString()).put("writable", hasWritePermission(in.uri.toString())).toString();
+                        .put("uri", in.uri.toString()).put("writable", hasWritePermission(in.uri.toString()))
+                        .put("path", resolveFilePath(in.uri)).toString();
             } catch (Exception e) {
                 return "";
             }
@@ -613,6 +670,10 @@ public class MainActivity extends Activity {
             try {
                 os.flush();
                 os.close();
+                File[] ren = writerRename.remove(id);
+                if (ren != null && !ren[0].renameTo(ren[1])) {          // remplace le fichier d'origine
+                    if (!ren[1].delete() || !ren[0].renameTo(ren[1])) return "err:remplacement impossible";
+                }
                 return "ok";
             } catch (Throwable t) {
                 return "err:" + t.getMessage();
@@ -635,6 +696,53 @@ public class MainActivity extends Activity {
                 return "ok";
             } catch (Throwable t) {
                 return "err:" + t.getMessage();
+            }
+        }
+
+
+        // ---------------------------------------------------------------- fichier d'origine retrouvé par son chemin
+
+        @JavascriptInterface
+        public boolean hasAllFiles() {
+            return MainActivity.this.hasAllFiles();
+        }
+
+        /** Ouvre les réglages Android « Accès à tous les fichiers » pour Lutrin ; réponse {granted} au retour. */
+        @JavascriptInterface
+        public void requestAllFiles(final int callId) {
+            if (MainActivity.this.hasAllFiles()) {
+                try { resolveCall(callId, new JSONObject().put("granted", true)); } catch (Exception e) { resolveCall(callId, null); }
+                return;
+            }
+            runOnUiThread(() -> {
+                allFilesCallId = callId;
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName())));
+                } catch (Throwable t1) {
+                    try { startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); }
+                    catch (Throwable t2) { allFilesCallId = -1; resolveCall(callId, null); }
+                }
+            });
+        }
+
+        /**
+         * Réécrit un fichier PDF existant (celui qu'on vient d'ouvrir) : écriture dans un fichier temporaire voisin,
+         * puis remplacement, pour ne jamais laisser un fichier à moitié écrit.
+         */
+        @JavascriptInterface
+        public int beginWriteFile(String path) {
+            try {
+                if (!MainActivity.this.hasAllFiles()) return -1;
+                File target = new File(path).getCanonicalFile();
+                if (!target.getPath().startsWith("/storage/") || !target.isFile()
+                        || !target.getName().toLowerCase(Locale.ROOT).endsWith(".pdf")) return -1;
+                File tmp = new File(target.getParentFile(), ".lutrin-" + target.getName() + ".tmp");
+                int id = addWriter(new FileOutputStream(tmp), null);
+                writerRename.put(id, new File[]{tmp, target});
+                return id;
+            } catch (Throwable t) {
+                Log.w(TAG, "beginWriteFile", t);
+                return -1;
             }
         }
 

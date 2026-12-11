@@ -102,10 +102,27 @@ export class NativeFileHandle {
   async createWritable() { return new NativeWritable(() => N.beginWriteUri(this.uri)); }
 }
 
+// ---- fichier d'origine retrouvé par son chemin (après l'autorisation unique « Accès à tous les fichiers ») ----
+export class NativePathHandle {
+  constructor(path, name) {
+    this._native = 'path';
+    this.kind = 'file';
+    this.path = path;
+    this.name = name;
+  }
+  async queryPermission() { return N.hasAllFiles() ? 'granted' : 'prompt'; }
+  async requestPermission() {
+    const r = await call('requestAllFiles');
+    return r && r.granted ? 'granted' : 'denied';
+  }
+  async createWritable() { return new NativeWritable(() => N.beginWriteFile(this.path)); }
+}
+
 // Les poignées stockées dans la base (IndexedDB) perdent leurs méthodes : on les reconstitue
 export function rehydrate(v) {
   if (v && v._native === 'dir') return new NativeDir(v.treeUri, v.name, v.path || []);
   if (v && v._native === 'file') return new NativeFileHandle(v.uri, v.name);
+  if (v && v._native === 'path') return new NativePathHandle(v.path, v.name);
   return v;
 }
 

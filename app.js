@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '42';
+const APP_VERSION = '43';
 
 // Dans l'application Android native, l'objet « LutrinNative » est fourni par l'application
 // (voir android-native/) ; dans Chrome il n'existe pas et tout fonctionne comme avant.
@@ -2720,7 +2720,14 @@ async function saveToFile() {
   try {
     if (handle) {
       let perm = await handle.queryPermission({ mode: 'readwrite' });
-      if (perm !== 'granted') perm = await handle.requestPermission({ mode: 'readwrite' });
+      if (perm !== 'granted' && handle._native === 'path') {
+        // Autorisation unique d'Android : sans elle, Lutrin ne peut pas modifier le fichier d'origine
+        const r = await ask('Autorisation unique',
+          "Pour enregistrer directement dans le fichier d'origine, sans jamais vous demander où il est, Android demande une autorisation unique : « Accès à tous les fichiers ».\n\n" +
+          "Touchez Autoriser, activez « Lutrin natif » dans la liste, puis revenez à Lutrin.",
+          [{ label: 'Plus tard', value: 'no', subtle: true }, { label: 'Autoriser', value: 'yes', primary: true }]);
+        if (r === 'yes') perm = await handle.requestPermission();
+      } else if (perm !== 'granted') perm = await handle.requestPermission({ mode: 'readwrite' });
       if (perm !== 'granted') handle = null;
     }
     if (!handle && NATIVE) {
@@ -2967,14 +2974,16 @@ window.lutrinIncoming = async () => {
   for (;;) {
     const raw = window.LutrinNative.takePendingOpen();
     if (!raw) return;
-    const { token, name, uri, writable } = JSON.parse(raw);
+    const { token, name, uri, writable, path } = JSON.parse(raw);
     try {
       const res = await fetch('/__native/doc/' + token, { cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const blob = await res.blob();
       window.__lutrinSource = 'application native (' + Math.round(blob.size / 1024) + ' Ko)';
       // Si Android a donné un droit d'écriture durable sur ce fichier, « Sauvegarder » pourra y écrire directement
-      const handle = writable && uri ? new nativeFs.NativeFileHandle(uri, name) : null;
+      // Sinon, si Android permet de retrouver le fichier d'origine, on en garde le chemin (voir « Sauvegarder »)
+      const handle = writable && uri ? new nativeFs.NativeFileHandle(uri, name)
+        : path ? new nativeFs.NativePathHandle(path, name) : null;
       await openFile(new File([blob], name, { type: 'application/pdf' }), undefined, handle);
     } catch (e) {
       console.warn('PDF reçu', e);

@@ -123,6 +123,41 @@ adb shell dumpsys activity activities | grep -qiE "topResumedActivity.*documents
 adb shell input keyevent KEYCODE_BACK; sleep 4
 wait_for '"reader":true' "3c4 après annulation, rien de cassé" || FAIL=1
 
+log "3c5. Autorisation « Accès à tous les fichiers » ACCORDÉE : enregistrement DANS LE FICHIER D'ORIGINE, sans aucune question"
+adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow
+echo "avant : $(adb shell 'ls -l /sdcard/Download/autre.pdf' | tail -1)"
+adb shell "grep -c LutrinStroke /sdcard/Download/autre.pdf" | grep -q '^0' && echo "original sans annotation au départ ✓"
+open_with autre.pdf
+wait_for '"titre":"autre"' "3c5a fichier rouvert par Ouvrir avec" || FAIL=1
+js "(async () => { const v = document.getElementById('viewer'); const mk = (t, x) => new PointerEvent(t, { pointerId: 52, pointerType: 'pen', clientX: x, clientY: 450, pressure: 0.5, bubbles: true, buttons: t === 'pointerup' ? 0 : 1 });
+  v.dispatchEvent(mk('pointerdown', 130)); for (let x = 150; x <= 560; x += 20) v.dispatchEvent(mk('pointermove', x)); v.dispatchEvent(mk('pointerup', 560));
+  await new Promise(r => setTimeout(r, 900));
+  document.getElementById('btnSaveFile').click();
+  await new Promise(r => setTimeout(r, 4500));
+  return JSON.stringify({ dialogue: document.getElementById('dialog').hidden ? '' : document.getElementById('dialogTitle').textContent }); })()"
+echo "après : $(adb shell 'ls -l /sdcard/Download/autre.pdf' | tail -1)"
+adb shell "grep -c LutrinStroke /sdcard/Download/autre.pdf" | grep -q '^[1-9]' && echo "fichier d'origine modifié sur place, annotation présente, sans question ✓" || { echo "fichier d'origine NON modifié"; FAIL=1; }
+[ "$(adb shell 'ls -a /sdcard/Download' | grep -c 'lutrin-')" = "0" ] && echo "aucun fichier temporaire laissé ✓" || { echo "fichier temporaire oublié"; FAIL=1; }
+
+log "3c6. Autorisation pas encore accordée : demande unique expliquée, puis repli propre"
+adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE default
+open_with autre.pdf
+wait_for '"titre":"autre"' "3c6a fichier rouvert" || FAIL=1
+js "(async () => { document.getElementById('btnSaveFile').click();
+  for (let i = 0; i < 30; i++) { await new Promise(r => setTimeout(r, 200)); if (!document.getElementById('dialog').hidden) break; }
+  return document.getElementById('dialogTitle').textContent; })()" | tee /tmp/titre1.txt
+grep -q "Autorisation unique" /tmp/titre1.txt && echo "demande unique affichée ✓" || { echo "demande absente"; FAIL=1; }
+js "document.querySelector('#dialogButtons .primary-btn').click(), 'clic'"
+sleep 6
+adb shell dumpsys activity activities | grep -E "topResumedActivity" | head -1
+adb shell dumpsys activity activities | grep -qiE "topResumedActivity.*(settings|ManageAppAllFiles|AllFiles)" && echo "réglages Android « Accès à tous les fichiers » ouverts ✓" || { echo "réglages non détectés"; FAIL=1; }
+adb shell input keyevent KEYCODE_BACK; sleep 5
+js "(async () => { for (let i = 0; i < 30; i++) { if (!document.getElementById('dialog').hidden) break; await new Promise(r => setTimeout(r, 200)); } return document.getElementById('dialogTitle').textContent; })()" | tee /tmp/titre2.txt
+grep -q "Dossier d'enregistrement" /tmp/titre2.txt && echo "repli : dossier d'enregistrement proposé ✓" || { echo "repli absent : $(cat /tmp/titre2.txt)"; FAIL=1; }
+js "document.querySelector('#dialogButtons .subtle-btn').click(), 'clic'"
+wait_for '"reader":true' "3c7 rien de cassé" || FAIL=1
+adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow
+
 log "3d. Étape 3 : partage (menu d'Android)"
 js "(async () => { await navigator.share({ files: [new File([new Uint8Array([37,80,68,70,45])], 'essai.pdf', { type: 'application/pdf' })], title: 'Objet essai' }); return 'partage lancé'; })()"
 sleep 4
