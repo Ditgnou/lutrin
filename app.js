@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '45';
+const APP_VERSION = '46';
 
 // Dans l'application Android native, l'objet « LutrinNative » est fourni par l'application
 // (voir android-native/) ; dans Chrome il n'existe pas et tout fonctionne comme avant.
@@ -2841,12 +2841,20 @@ els.libExport.onclick = exportLibrary;
 
 // Import d'une bibliothèque exportée (dossier « Lutrin-bibliotheque » + lutrin-bibliotheque.json) : sert au passage de la version Chrome à l'application native
 async function importLibraryFrom(root) {
-  let dir = root, indexFile;
-  try { indexFile = await dir.getFileHandle('lutrin-bibliotheque.json'); }
-  catch (_) {
-    try { dir = await root.getDirectoryHandle('Lutrin-bibliotheque'); indexFile = await dir.getFileHandle('lutrin-bibliotheque.json'); }
-    catch (e) { await ask('Dossier non reconnu', "Je ne trouve pas « lutrin-bibliotheque.json » ici. Choisissez le dossier « Lutrin-bibliotheque » (ou le dossier qui le contient).", [{ label: 'OK', value: 'ok', primary: true }]); return; }
-  }
+  // cherche lutrin-bibliotheque.json dans le dossier choisi, puis dans ses sous-dossiers (3 niveaux)
+  const find = async (d, depth) => {
+    try { return { dir: d, file: await d.getFileHandle('lutrin-bibliotheque.json') }; } catch (_) { /* pas ici */ }
+    if (depth > 0 && d.subdirNames) {
+      for (const n of await d.subdirNames()) {
+        const r = await find(await d.getDirectoryHandle(n), depth - 1).catch(() => null);
+        if (r) return r;
+      }
+    }
+    return null;
+  };
+  const found = await find(root, 3);
+  if (!found) { await ask('Dossier non reconnu', `Je ne trouve pas « lutrin-bibliotheque.json » dans « ${root.name || 'ce dossier'} » ni dans ses sous-dossiers.\n\nL'avez-vous créé avec « Exporter toute la bibliothèque… » dans la version Chrome ? Choisissez alors le dossier « Lutrin-bibliotheque » (ou celui qui le contient).`, [{ label: 'OK', value: 'ok', primary: true }]); return; }
+  const dir = found.dir, indexFile = found.file;
   let list;
   try { list = JSON.parse(await (await indexFile.getFile()).text()).partitions || []; }
   catch (e) { await ask('Index illisible', String(e.message || e), [{ label: 'OK', value: 'ok', primary: true }]); return; }

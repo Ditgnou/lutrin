@@ -663,6 +663,21 @@ public class MainActivity extends Activity {
             } catch (Throwable t) { return false; }
         }
 
+        /** Noms des sous-dossiers d'un dossier choisi (JSON). */
+        @JavascriptInterface
+        public String listSubdirs(String treeUri, String dirPathJson) {
+            JSONArray out = new JSONArray();
+            try {
+                if (treeUri.startsWith("file:///")) {
+                    File[] kids = testFile(treeUri, dirPathJson, null).listFiles();
+                    if (kids != null) for (File k : kids) if (k.isDirectory()) out.put(k.getName());
+                } else {
+                    for (DocumentFile k : walk(treeUri, dirPathJson, false).listFiles()) if (k.isDirectory() && k.getName() != null) out.put(k.getName());
+                }
+            } catch (Throwable ignored) { }
+            return out.toString();
+        }
+
         /** Jeton pour lire un fichier d'un dossier choisi (fetch('/__native/doc/<jeton>')) ; vide si absent. */
         @JavascriptInterface
         public String treeFileToken(String treeUri, String dirPathJson, String name) {

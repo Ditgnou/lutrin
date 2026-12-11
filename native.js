@@ -71,6 +71,7 @@ export class NativeDir {
     } else if (!N.ensureDir(this.treeUri, JSON.stringify(path)).startsWith('ok')) throw notFound(name);
     return new NativeDir(this.treeUri, name, path);
   }
+  async subdirNames() { try { return JSON.parse(N.listSubdirs(this.treeUri, JSON.stringify(this.path))); } catch (_) { return []; } }
   async getFileHandle(name, opts = {}) {
     if (!opts.create && !N.fileExists(this.treeUri, JSON.stringify(this.path), name)) throw notFound(name);
     return new NativeTreeFile(this, name);
