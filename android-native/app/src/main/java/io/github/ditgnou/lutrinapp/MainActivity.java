@@ -674,6 +674,10 @@ public class MainActivity extends Activity {
                 if (ren != null && !ren[0].renameTo(ren[1])) {          // remplace le fichier d'origine
                     if (!ren[1].delete() || !ren[0].renameTo(ren[1])) return "err:remplacement impossible";
                 }
+                if (ren != null) {            // Android doit relire la nouvelle taille, sinon une réouverture est tronquée
+                    android.media.MediaScannerConnection.scanFile(MainActivity.this,
+                        new String[]{ren[1].getAbsolutePath()}, new String[]{"application/pdf"}, null);
+                }
                 return "ok";
             } catch (Throwable t) {
                 return "err:" + t.getMessage();

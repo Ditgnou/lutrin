@@ -150,7 +150,7 @@ open_with autre.pdf
 if ! wait_for '"titre":"autre"' "3c6b fichier rouvert (1er essai)" >/dev/null 2>&1; then
   echo "1er essai sans résultat : nouvel essai"; adb shell input keyevent KEYCODE_BACK; sleep 2; open_with autre.pdf
 fi
-wait_for '"titre":"autre"' "3c6b fichier rouvert" || { adb logcat -d | grep -E "Lutrin|chromium.*(ERROR|Console)|FATAL" | tail -10 | cut -c1-240; FAIL=1; }
+wait_for '"titre":"autre"' "3c6b fichier rouvert" || { js "document.getElementById('dialogText') ? document.getElementById('dialogText').textContent : document.getElementById('dialog').textContent"; adb shell "ls -l /sdcard/Download/autre.pdf; content query --uri content://media/external/file --projection _id:_size:_display_name --where \"_display_name='autre.pdf'\""; adb logcat -d | grep -E "Lutrin|chromium.*(ERROR|Console)|FATAL" | tail -10 | cut -c1-240; FAIL=1; }
 js "(async () => { document.getElementById('btnSaveFile').click();
   for (let i = 0; i < 30; i++) { await new Promise(r => setTimeout(r, 200)); if (!document.getElementById('dialog').hidden) break; }
   return document.getElementById('dialogTitle').textContent; })()" | tee /tmp/titre1.txt
