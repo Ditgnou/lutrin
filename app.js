@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '48';
+const APP_VERSION = '49';
 
 // Dans l'application Android native, l'objet « LutrinNative » est fourni par l'application
 // (voir android-native/) ; dans Chrome il n'existe pas et tout fonctionne comme avant.
@@ -17,7 +17,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 const $ = (id) => document.getElementById(id);
 const els = {
   library: $('library'), reader: $('reader'),
-  btnOpenBig: $('btnOpenBig'), btnBack: $('btnBack'), btnFull: $('btnFull'),
+  tabs: $('tabs'), btnOpenBig: $('btnOpenBig'), btnBack: $('btnBack'), btnFull: $('btnFull'),
   fileInput: $('fileInput'), recentTitle: $('recentTitle'), recentList: $('recentList'),
   docTitle: $('docTitle'), pageInfo: $('pageInfo'),
   viewer: $('viewer'), strip: $('strip'), toast: $('toast'),
@@ -177,6 +177,7 @@ async function refreshLibrary() {
     del.onclick = async () => {
       if (!confirm(`Retirer « ${m.name} » de la liste ?\nSes annotations enregistrées dans l'app seront aussi supprimées.\n(Le fichier PDF original n'est pas supprimé.)`)) return;
       await db.del('meta', m.id); await db.del('files', m.id); await db.del('annots', m.id);
+      { const i = tabs.findIndex((t) => t.id === m.id); if (i >= 0) tabs.splice(i, 1); }
       refreshLibrary();
     };
     li.append(open, del);
@@ -279,6 +280,42 @@ for (let i = -1; i <= 1; i++) {
 state.slots.forEach((sl, i) => { sl.dataset.pos = ['prev', 'cur', 'next'][i]; });
 els.strip.classList.add('idle');
 
+/* ---------- Onglets : partitions ouvertes en parallèle (perdus à la fermeture de l'application) ---------- */
+const tabs = [];                                         // { id, name }
+async function renderTabs() {
+  const alive = [];
+  for (const t of tabs) if (await db.get('meta', t.id).catch(() => null)) alive.push(t);
+  tabs.splice(0, tabs.length, ...alive);
+  els.tabs.hidden = tabs.length < 2;
+  els.tabs.replaceChildren(...tabs.map((t) => {
+    const on = state.meta && state.meta.id === t.id;
+    const d = document.createElement('div'); d.className = 'tab' + (on ? ' on' : '');
+    const b = document.createElement('button'); b.className = 'tname'; b.textContent = t.name.replace(/\.pdf$/i, '');
+    b.onclick = () => switchTab(t.id);
+    const x = document.createElement('button'); x.className = 'tclose'; x.textContent = '×'; x.setAttribute('aria-label', 'Fermer cet onglet');
+    x.onclick = (e) => { e.stopPropagation(); closeTab(t.id); };
+    d.append(b, x);
+    if (on) setTimeout(() => d.scrollIntoView({ block: 'nearest', inline: 'nearest' }), 0);
+    return d;
+  }));
+}
+async function switchTab(id) {
+  if (state.meta && state.meta.id === id) return;
+  annotFlush();
+  await openFromLibrary(id);
+}
+async function closeTab(id) {
+  const i = tabs.findIndex((t) => t.id === id);
+  if (i < 0) return;
+  const wasActive = state.meta && state.meta.id === id;
+  if (wasActive && hasTemp()) { const r = await resolveTemp(true); if (r === 'cancel') return; }
+  tabs.splice(i, 1);
+  if (!wasActive) { renderTabs(); return; }
+  annotFlush();
+  if (tabs.length) await openFromLibrary(tabs[Math.min(i, tabs.length - 1)].id);
+  else { renderTabs(); navBack(); }
+}
+
 async function openDocument(meta, buf) {
   if (state.pdf && hasTemp()) await resolveTemp(false);   // autre partition ouverte pendant le mode temporaire
   const token = ++state.docToken;
@@ -310,6 +347,8 @@ async function openDocument(meta, buf) {
 
   state.pdf = pdf;
   state.meta = meta;
+  { const t = tabs.find((x) => x.id === meta.id); if (t) t.name = meta.name; else tabs.push({ id: meta.id, name: meta.name }); }
+  renderTabs();
   state.numPages = pdf.numPages;
   if (meta.numPages !== pdf.numPages) { meta.numPages = pdf.numPages; db.put('meta', meta); }
   perfReset();
