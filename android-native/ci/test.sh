@@ -140,9 +140,14 @@ adb shell "grep -c LutrinStroke /sdcard/Download/autre.pdf" | grep -q '^[1-9]' &
 [ "$(adb shell 'ls -a /sdcard/Download' | grep -c 'lutrin-')" = "0" ] && echo "aucun fichier temporaire laissé ✓" || { echo "fichier temporaire oublié"; FAIL=1; }
 
 log "3c6. Autorisation pas encore accordée : demande unique expliquée, puis repli propre"
-adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE default
+adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE default       # Android redémarre alors l'application
+sleep 5
+adb shell am force-stop $PKG; sleep 3
+adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+wait_for '"reader":false' "3c6a application relancée" || FAIL=1
+adb logcat -c
 open_with autre.pdf
-wait_for '"titre":"autre"' "3c6a fichier rouvert" || FAIL=1
+wait_for '"titre":"autre"' "3c6b fichier rouvert" || { adb logcat -d | grep -E "Lutrin|chromium.*(ERROR|Console)|FATAL" | tail -10 | cut -c1-240; FAIL=1; }
 js "(async () => { document.getElementById('btnSaveFile').click();
   for (let i = 0; i < 30; i++) { await new Promise(r => setTimeout(r, 200)); if (!document.getElementById('dialog').hidden) break; }
   return document.getElementById('dialogTitle').textContent; })()" | tee /tmp/titre1.txt
