@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '46';
+const APP_VERSION = '47';
 
 // Dans l'application Android native, l'objet « LutrinNative » est fourni par l'application
 // (voir android-native/) ; dans Chrome il n'existe pas et tout fonctionne comme avant.
@@ -2736,15 +2736,28 @@ async function saveToFile() {
       let dir = await db.get('kv', 'saveDir').catch(() => null);
       if (dir && (await dir.queryPermission()) !== 'granted') dir = null;
       if (!dir) {
-        const r = await ask("Dossier d'enregistrement",
-          "Choisissez, une seule fois, le dossier où Lutrin enregistre vos partitions annotées (par exemple votre dossier synchronisé avec Drive). " +
-          "Lutrin y écrira le fichier sous le même nom, en remplaçant la version précédente, puis ne vous le demandera plus.",
+        const r = await ask("Dossier de vos partitions",
+          "Choisissez, une seule fois, le dossier où se trouvent vos partitions (par exemple « scan », celui synchronisé avec Drive). " +
+          "Pour chaque partition, Lutrin retrouvera le fichier d'origine dans ce dossier (ou ses sous-dossiers) et le remplacera par la version annotée, puis ne vous le demandera plus.",
           [{ label: 'Annuler', value: 'no', subtle: true }, { label: 'Choisir le dossier', value: 'yes', primary: true }]);
         if (r !== 'yes') return;
         dir = await getSaveDir(true);
       }
-      handle = await dir.getFileHandle(/\.pdf$/i.test(state.meta.name) ? state.meta.name : state.meta.name + '.pdf', { create: true });
-      target = dir.name;
+      const fname = /\.pdf$/i.test(state.meta.name) ? state.meta.name : state.meta.name + '.pdf';
+      // on cherche d'abord le fichier du même nom dans le dossier choisi et ses sous-dossiers : il est remplacé sur place
+      const findIn = async (d, depth) => {
+        try { return { dir: d, handle: await d.getFileHandle(fname) }; } catch (_) { /* pas ici */ }
+        if (depth > 0 && d.subdirNames) {
+          for (const n of await d.subdirNames()) {
+            const r = await findIn(await d.getDirectoryHandle(n), depth - 1).catch(() => null);
+            if (r) return r;
+          }
+        }
+        return null;
+      };
+      const hit = await findIn(dir, 4);
+      handle = hit ? hit.handle : await dir.getFileHandle(fname, { create: true });
+      target = hit ? hit.dir.name : dir.name;
     } else if (!handle) {
       if (!('showOpenFilePicker' in window)) { toast('Sauvegarde dans le fichier non disponible sur cet appareil', 3000); return; }
       const r = await ask('Où est ce fichier ?',
