@@ -663,6 +663,19 @@ public class MainActivity extends Activity {
             } catch (Throwable t) { return false; }
         }
 
+        /** Jeton pour lire un fichier d'un dossier choisi (fetch('/__native/doc/<jeton>')) ; vide si absent. */
+        @JavascriptInterface
+        public String treeFileToken(String treeUri, String dirPathJson, String name) {
+            try {
+                if (treeUri.startsWith("file:///")) {
+                    File f = testFile(treeUri, dirPathJson, name);
+                    return f.isFile() ? registerDoc(Uri.fromFile(f), name) : "";
+                }
+                DocumentFile f = walk(treeUri, dirPathJson, false).findFile(name);
+                return f != null && f.isFile() ? registerDoc(f.getUri(), name) : "";
+            } catch (Throwable t) { return ""; }
+        }
+
         /** Ouvre (ou crée) un fichier dans un dossier choisi ; renvoie l'identifiant d'écriture, ou -1. */
         @JavascriptInterface
         public int beginWriteTree(String treeUri, String dirPathJson, String name, String mime) {

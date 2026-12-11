@@ -83,6 +83,19 @@ echo "--- fichiers écrits :"; adb shell "ls -l $DATA/Lutrin-bibliotheque" | tai
 adb shell "head -c 8 $DATA/Lutrin-bibliotheque/test.pdf" | grep -q '%PDF-' && echo "PDF exporté valide ✓" || { echo "export invalide"; FAIL=1; }
 adb shell "grep -c version $DATA/Lutrin-bibliotheque/lutrin-bibliotheque.json" | grep -q '^1' && echo "index écrit ✓" || { echo "index absent"; FAIL=1; }
 
+log "3b2. Import de la bibliothèque exportée : on vide la bibliothèque puis on la réimporte depuis le dossier"
+js "(async () => { const { NativeDir } = await import('./native.js'); const { db } = window.__lutrinLib;
+  const avant = (await db.all('meta')).length;
+  for (const m of await db.all('meta')) { await db.del('meta', m.id); await db.del('files', m.id); }
+  const vide = (await db.all('meta')).length;
+  const dir = new NativeDir(LutrinNative.testDir(), 'essai', []);
+  window.__lutrinLib.importLibraryFrom(dir);
+  for (let i = 0; i < 150; i++) { await new Promise(r => setTimeout(r, 200)); if (!document.getElementById('dialog').hidden) break; }
+  const titre = document.getElementById('dialogTitle').textContent; const msg = document.getElementById('dialogText') ? document.getElementById('dialogText').textContent : '';
+  document.querySelector('#dialogButtons button').click();
+  return JSON.stringify({ avant, vide, apres: (await db.all('meta')).length, titre, msg }); })()" | tee /tmp/imp.txt
+grep -q '"titre":"Import terminé"' /tmp/imp.txt && grep -qE '"apres":([2-9])' /tmp/imp.txt && echo "bibliothèque réimportée ✓" || { echo "import raté"; FAIL=1; }
+
 log "3c. Étape 3 : « Sauvegarder » dans le fichier d'origine (annotation Ink écrite dans le PDF)"
 js "(async () => { const { NativeFileHandle } = await import('./native.js'); const { db } = window.__lutrinLib;
   const id = (await db.all('meta')).find(m => m.name.startsWith('autre')).id;

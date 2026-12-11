@@ -78,6 +78,13 @@ export class NativeDir {
 }
 class NativeTreeFile {
   constructor(dir, name) { this.kind = 'file'; this.dir = dir; this.name = name; }
+  async getFile() {
+    const token = N.treeFileToken(this.dir.treeUri, JSON.stringify(this.dir.path), this.name);
+    if (!token) throw notFound(this.name);
+    const res = await fetch('/__native/doc/' + token, { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return new File([await res.blob()], this.name, { type: mimeOf(this.name) });
+  }
   async createWritable() {
     return new NativeWritable(() => N.beginWriteTree(this.dir.treeUri, JSON.stringify(this.dir.path), this.name, mimeOf(this.name)));
   }

@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '44';
+const APP_VERSION = '45';
 
 // Dans l'application Android native, l'objet « LutrinNative » est fourni par l'application
 // (voir android-native/) ; dans Chrome il n'existe pas et tout fonctionne comme avant.
@@ -28,7 +28,7 @@ const els = {
   annotPanel: $('annotPanel'), annotColors: $('annotColors'), annotWidth: $('annotWidth'), annotWidthLabel: $('annotWidthLabel'),
   annotOpacity: $('annotOpacity'), opacityRow: $('opacityRow'), annotPreview: $('annotPreview'),
   annotFh: $('annotFh'), fhRow: $('fhRow'), annotTemp: $('annotTemp'),
-  btnSaveFile: $('btnSaveFile'), libExport: $('libExport'), libExportStatus: $('libExportStatus'),
+  btnSaveFile: $('btnSaveFile'), libExport: $('libExport'), libImport: $('libImport'), libExportStatus: $('libExportStatus'),
   selBar: $('selBar'), selCount: $('selCount'), selDelete: $('selDelete'), selClose: $('selClose'),
   btnExport: $('btnExport'), exportDialog: $('exportDialog'), exportTitle: $('exportTitle'), exportName: $('exportName'),
   exportStatus: $('exportStatus'), exportDir: $('exportDir'), exportChangeDir: $('exportChangeDir'),
@@ -2838,7 +2838,57 @@ async function exportLibraryTo(root) {
     [{ label: 'OK', value: 'ok', primary: true }]);
 }
 els.libExport.onclick = exportLibrary;
-window.__lutrinLib = { exportLibraryTo, db };
+
+// Import d'une bibliothèque exportée (dossier « Lutrin-bibliotheque » + lutrin-bibliotheque.json) : sert au passage de la version Chrome à l'application native
+async function importLibraryFrom(root) {
+  let dir = root, indexFile;
+  try { indexFile = await dir.getFileHandle('lutrin-bibliotheque.json'); }
+  catch (_) {
+    try { dir = await root.getDirectoryHandle('Lutrin-bibliotheque'); indexFile = await dir.getFileHandle('lutrin-bibliotheque.json'); }
+    catch (e) { await ask('Dossier non reconnu', "Je ne trouve pas « lutrin-bibliotheque.json » ici. Choisissez le dossier « Lutrin-bibliotheque » (ou le dossier qui le contient).", [{ label: 'OK', value: 'ok', primary: true }]); return; }
+  }
+  let list;
+  try { list = JSON.parse(await (await indexFile.getFile()).text()).partitions || []; }
+  catch (e) { await ask('Index illisible', String(e.message || e), [{ label: 'OK', value: 'ok', primary: true }]); return; }
+  let added = 0, already = 0; const failed = [];
+  els.libImport.disabled = true;
+  for (let i = 0; i < list.length; i++) {
+    const it = list[i];
+    els.libExportStatus.textContent = `Import ${i + 1} / ${list.length} : ${it.name}`;
+    await new Promise((r) => setTimeout(r, 30));
+    try {
+      const file = await (await dir.getFileHandle(it.file)).getFile();
+      let buf = await file.arrayBuffer();
+      const fp = await fingerprint(buf);
+      if (await db.get('meta', fp) || (await db.all('meta')).some((m) => m.savedHash === fp)) { already++; continue; }
+      const imported = await importLutrinAnnots(buf).catch(() => null);
+      const meta = { id: fp, name: it.name || it.file, lastPage: it.lastPage || 1, lastOpened: it.lastOpened || 0 };
+      if (it.spread) meta.spread = it.spread;
+      if (it.numPages) meta.numPages = it.numPages;
+      if (imported) {
+        meta.savedHash = fp;
+        buf = imported.clean.buffer.slice(imported.clean.byteOffset, imported.clean.byteOffset + imported.clean.byteLength);
+        await db.put('annots', { pages: imported.pages }, fp);
+        await db.put('files', new Blob([buf], { type: 'application/pdf' }), fp);
+      } else await db.put('files', new Blob([buf], { type: 'application/pdf' }), fp);
+      await db.put('meta', meta);
+      added++;
+    } catch (e) { console.warn('import', it.name, e); failed.push(`${it.name} (${e.message || e})`); }
+  }
+  els.libImport.disabled = false;
+  els.libExportStatus.textContent = '';
+  await ask('Import terminé', `${added} partition${added > 1 ? 's' : ''} ajoutée${added > 1 ? 's' : ''}` + (already ? `, ${already} déjà présente${already > 1 ? 's' : ''}` : '') + '.' +
+    (failed.length ? `\n\nNon importées : ${failed.join(' ; ')}` : ''), [{ label: 'OK', value: 'ok', primary: true }]);
+  await refreshLibrary();
+}
+if (NATIVE) {
+  els.libImport.hidden = false;
+  els.libImport.onclick = async () => {
+    let root; try { root = await window.showDirectoryPicker({ id: 'lutrin-import-biblio', mode: 'read' }); } catch (e) { return; }
+    await importLibraryFrom(root);
+  };
+}
+window.__lutrinLib = { exportLibraryTo, importLibraryFrom, db };
 
 /* =====================================================================
    PDF reçus de l'extérieur
