@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '41';
+const APP_VERSION = '42';
 
 // Dans l'application Android native, l'objet « LutrinNative » est fourni par l'application
 // (voir android-native/) ; dans Chrome il n'existe pas et tout fonctionne comme avant.
@@ -2716,13 +2716,29 @@ async function saveToFile() {
   if (!state.pdf) return;
   annotFlush();
   let handle = await db.get('kv', 'handle:' + state.meta.id).catch(() => null);
+  let target = '';
   try {
     if (handle) {
       let perm = await handle.queryPermission({ mode: 'readwrite' });
       if (perm !== 'granted') perm = await handle.requestPermission({ mode: 'readwrite' });
       if (perm !== 'granted') handle = null;
     }
-    if (!handle) {
+    if (!handle && NATIVE) {
+      // Android ne donne souvent que le droit de LIRE un fichier reçu par « Ouvrir avec » : on enregistre alors
+      // dans le dossier d'enregistrement habituel, sous le même nom (la version précédente est remplacée).
+      let dir = await db.get('kv', 'saveDir').catch(() => null);
+      if (dir && (await dir.queryPermission()) !== 'granted') dir = null;
+      if (!dir) {
+        const r = await ask("Dossier d'enregistrement",
+          "Choisissez, une seule fois, le dossier où Lutrin enregistre vos partitions annotées (par exemple votre dossier synchronisé avec Drive). " +
+          "Lutrin y écrira le fichier sous le même nom, en remplaçant la version précédente, puis ne vous le demandera plus.",
+          [{ label: 'Annuler', value: 'no', subtle: true }, { label: 'Choisir le dossier', value: 'yes', primary: true }]);
+        if (r !== 'yes') return;
+        dir = await getSaveDir(true);
+      }
+      handle = await dir.getFileHandle(/\.pdf$/i.test(state.meta.name) ? state.meta.name : state.meta.name + '.pdf', { create: true });
+      target = dir.name;
+    } else if (!handle) {
       if (!('showOpenFilePicker' in window)) { toast('Sauvegarde dans le fichier non disponible sur cet appareil', 3000); return; }
       const r = await ask('Où est ce fichier ?',
         `Lutrin ne sait pas encore où se trouve « ${state.meta.name} ». Choisissez ce fichier PDF dans vos dossiers : Lutrin y enregistrera vos annotations (et s'en souviendra).`,
@@ -2740,7 +2756,7 @@ async function saveToFile() {
     state.meta.fileDirty = false;
     await db.put('meta', state.meta);
     updateSaveButton();
-    toast(`Annotations enregistrées dans « ${handle.name} »`, 2500);
+    toast(target ? `Annotations enregistrées dans « ${target} »` : `Annotations enregistrées dans « ${handle.name} »`, 2500);
   } catch (e) {
     if (e && e.name === 'AbortError') return;
     console.error(e);

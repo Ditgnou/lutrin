@@ -314,7 +314,16 @@ public class MainActivity extends Activity {
         for (UriPermission p : getContentResolver().getPersistedUriPermissions()) {
             if (p.getUri().toString().equals(uri) && p.isWritePermission()) return true;
         }
-        return false;
+        return canWriteNow(uri);        // droit d'écriture accordé pour cette session par l'application d'origine
+    }
+
+    private boolean canWriteNow(String uri) {
+        try {
+            return checkUriPermission(Uri.parse(uri), android.os.Process.myPid(), android.os.Process.myUid(),
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private DocumentFile walk(String treeUri, String pathJson, boolean create) throws Exception {

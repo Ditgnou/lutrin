@@ -97,6 +97,32 @@ adb shell "ls -l $DATA/sauvegarde.pdf" | tail -1
 adb shell "head -c 8 $DATA/sauvegarde.pdf" | grep -q '%PDF-' && echo "fichier réécrit ✓" || { echo "fichier non écrit"; FAIL=1; }
 adb shell "grep -c LutrinStroke $DATA/sauvegarde.pdf" | grep -q '^[1-9]' && echo "annotation Ink présente dans le PDF ✓" || { echo "annotation absente"; FAIL=1; }
 
+log "3c2. PDF reçu par « Ouvrir avec » SANS droit d'écriture : Sauvegarder enregistre sous le même nom dans le dossier habituel, sans question"
+adb shell "rm -f $DATA/autre.pdf"
+js "(async () => { const { NativeDir } = await import('./native.js'); const { db } = window.__lutrinLib;
+  const id = (await db.all('meta')).find(m => m.name.startsWith('autre')).id;
+  await db.del('kv', 'handle:' + id);                                   // aucun droit d'écriture sur le fichier reçu
+  await db.put('kv', new NativeDir(LutrinNative.testDir(), 'essai', []), 'saveDir');   // dossier habituel déjà choisi une fois
+  const v = document.getElementById('viewer'); const mk = (t, x) => new PointerEvent(t, { pointerId: 51, pointerType: 'pen', clientX: x, clientY: 500, pressure: 0.5, bubbles: true, buttons: t === 'pointerup' ? 0 : 1 });
+  v.dispatchEvent(mk('pointerdown', 150)); for (let x = 170; x <= 550; x += 20) v.dispatchEvent(mk('pointermove', x)); v.dispatchEvent(mk('pointerup', 550));
+  await new Promise(r => setTimeout(r, 900));
+  document.getElementById('btnSaveFile').click();
+  await new Promise(r => setTimeout(r, 4000));
+  return JSON.stringify({ dialogue: document.getElementById('dialog').hidden ? '' : document.getElementById('dialogTitle').textContent }); })()"
+adb shell "ls -l $DATA/autre.pdf" | tail -1
+adb shell "grep -c LutrinStroke $DATA/autre.pdf" | grep -q '^[1-9]' && echo "enregistré sous le même nom, annotation présente, sans question ✓" || { echo "non enregistré"; FAIL=1; }
+
+log "3c3. Dossier habituel pas encore choisi : une seule demande claire, et l'annulation ne casse rien"
+js "(async () => { const { db } = window.__lutrinLib; await db.del('kv', 'saveDir');
+  document.getElementById('btnSaveFile').click();
+  for (let i = 0; i < 25; i++) { await new Promise(r => setTimeout(r, 200)); if (!document.getElementById('dialog').hidden) break; }
+  return document.getElementById('dialogTitle').textContent; })()"
+js "document.querySelector('#dialogButtons .primary-btn').click(), 'clic'"
+sleep 6
+adb shell dumpsys activity activities | grep -qiE "topResumedActivity.*documentsui" && echo "sélecteur de dossier Android ouvert après la question ✓" || { echo "sélecteur non ouvert"; FAIL=1; }
+adb shell input keyevent KEYCODE_BACK; sleep 4
+wait_for '"reader":true' "3c4 après annulation, rien de cassé" || FAIL=1
+
 log "3d. Étape 3 : partage (menu d'Android)"
 js "(async () => { await navigator.share({ files: [new File([new Uint8Array([37,80,68,70,45])], 'essai.pdf', { type: 'application/pdf' })], title: 'Objet essai' }); return 'partage lancé'; })()"
 sleep 4
