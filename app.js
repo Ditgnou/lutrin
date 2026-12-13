@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '51';
+const APP_VERSION = '52';
 
 // Dans l'application Android native, l'objet « LutrinNative » est fourni par l'application
 // (voir android-native/) ; dans Chrome il n'existe pas et tout fonctionne comme avant.
@@ -982,7 +982,7 @@ function goToPage(n) {
      sinon zoom au niveau précédent à l'endroit touché
    - toucher simple au centre en plein écran : bouton pour en sortir     */
 const EDGE = 0.25;           // 25 % de largeur de chaque côté
-const DOUBLE_TAP_MS = 300;
+const DOUBLE_TAP_MS = 420;   // délai maximal entre les deux touchers
 // Distance à parcourir pour tourner la page (volontairement assez grande,
 // pour ne pas tourner la page sans le vouloir)
 const swipeMin = () => Math.max(80, state.viewW * 0.12);        // page entière
@@ -1063,7 +1063,7 @@ els.viewer.addEventListener('pointermove', (e) => {
   if (!g || e.pointerId !== g.id || multiTouch) return;
   const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
   if (!g.mode) {
-    if (view.z > 1.01) { if (Math.hypot(dx, dy) > 8) g.mode = 'pan'; }
+    if (view.z > 1.01) { if (Math.hypot(dx, dy) > 14) g.mode = 'pan'; }       // (tolère un doigt qui tremble pendant un toucher)
     else if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) g.mode = 'turn';
   }
   const now = performance.now();
@@ -1126,17 +1126,21 @@ function endPointer(e) {
   }
 
   const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
-  const isTap = Math.hypot(dx, dy) < 15 && performance.now() - g.t0 < 400;
+  const isTap = Math.hypot(dx, dy) < 22 && performance.now() - g.t0 < 450;
   if (!isTap) return;
 
   const p = viewerPoint(e.clientX, e.clientY);
   const fx = p.x / state.viewW;
-  if (fx < EDGE) { goTo(-1); return; }
-  if (fx > 1 - EDGE) { goTo(+1); return; }
+  // Page entière : les bords tournent la page. Zoomé : on ne tourne pas la page par un toucher (on glisse),
+  // pour que le double toucher « dézoomer » fonctionne partout sur l'écran.
+  if (view.z <= 1.01) {
+    if (fx < EDGE) { goTo(-1); return; }
+    if (fx > 1 - EDGE) { goTo(+1); return; }
+  }
 
   const now = performance.now();
   if (now - lastCenterTap.t < DOUBLE_TAP_MS &&
-      Math.hypot(e.clientX - lastCenterTap.x, e.clientY - lastCenterTap.y) < 60) {
+      Math.hypot(e.clientX - lastCenterTap.x, e.clientY - lastCenterTap.y) < 90) {
     // Double toucher
     lastCenterTap.t = 0;
     clearTimeout(singleTapTimer);
