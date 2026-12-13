@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '50';
+const APP_VERSION = '51';
 
 // Dans l'application Android native, l'objet « LutrinNative » est fourni par l'application
 // (voir android-native/) ; dans Chrome il n'existe pas et tout fonctionne comme avant.
@@ -299,6 +299,46 @@ async function renderTabs() {
     return d;
   }));
 }
+// Réordonner les onglets : appui long sur un onglet, puis glisser vers sa nouvelle place
+{
+  let drag = null, justDragged = false;
+  const tabEls = () => [...els.tabs.querySelectorAll('.tab')];
+  els.tabs.addEventListener('pointerdown', (e) => {
+    const el = e.target.closest('.tab');
+    if (!el || e.target.closest('.tclose') || e.button > 0) return;
+    drag = { el, id: tabs[tabEls().indexOf(el)] && tabs[tabEls().indexOf(el)].id, x0: e.clientX, on: false, pid: e.pointerId };
+    drag.timer = setTimeout(() => {
+      if (!drag) return;
+      drag.on = true; el.classList.add('lift');
+      try { el.setPointerCapture(drag.pid); } catch (_) {}
+      if (navigator.vibrate) try { navigator.vibrate(15); } catch (_) {}
+    }, 350);
+  });
+  els.tabs.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    if (!drag.on) { if (Math.abs(e.clientX - drag.x0) > 10) { clearTimeout(drag.timer); drag = null; } return; }
+    drag.el.style.transform = `translateX(${e.clientX - drag.x0}px)`;
+  });
+  const end = (e) => {
+    if (!drag) return;
+    clearTimeout(drag.timer);
+    const d = drag; drag = null;
+    if (!d.on) return;
+    justDragged = true; setTimeout(() => { justDragged = false; }, 400);
+    const r = d.el.getBoundingClientRect(), mid = r.left + r.width / 2;
+    const others = tabEls().filter((t) => t !== d.el);
+    const from = tabEls().indexOf(d.el);
+    const to = others.filter((t) => { const q = t.getBoundingClientRect(); return q.left + q.width / 2 < mid; }).length;
+    if (e.type !== 'pointercancel' && to !== from) { const [t] = tabs.splice(from, 1); tabs.splice(to, 0, t); }
+    renderTabs();
+  };
+  els.tabs.addEventListener('pointerup', end);
+  els.tabs.addEventListener('pointercancel', end);
+  els.tabs.addEventListener('touchmove', (e) => { if (drag && drag.on) e.preventDefault(); }, { passive: false });
+  els.tabs.addEventListener('click', (e) => { if (justDragged) { e.stopPropagation(); e.preventDefault(); } }, true);
+  els.tabs.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
 async function switchTab(id) {
   if (state.meta && state.meta.id === id) return;
   annotFlush();

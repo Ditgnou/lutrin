@@ -429,3 +429,5 @@ body.immersive #tabs { display: none; }
   width: 40px; height: 40px; flex: 0 0 auto; border: none; background: none; color: inherit;
   font-size: 1.3rem; line-height: 1;
 }
+.tab { touch-action: pan-x; user-select: none; -webkit-user-select: none; }
+.tab.lift { position: relative; z-index: 2; box-shadow: 0 4px 14px rgba(0,0,0,.6); transform: scale(1.05); opacity: .95; }
