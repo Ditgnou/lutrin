@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '52';
+const APP_VERSION = '53';
 
 // Dans l'application Android native, l'objet « LutrinNative » est fourni par l'application
 // (voir android-native/) ; dans Chrome il n'existe pas et tout fonctionne comme avant.
@@ -2807,7 +2807,7 @@ async function saveToFile() {
         // Autorisation unique d'Android : sans elle, Lutrin ne peut pas modifier le fichier d'origine
         const r = await ask('Autorisation unique',
           "Pour enregistrer directement dans le fichier d'origine, sans jamais vous demander où il est, Android demande une autorisation unique : « Accès à tous les fichiers ».\n\n" +
-          "Touchez Autoriser, activez « Lutrin natif » dans la liste, puis revenez à Lutrin.",
+          "Touchez Autoriser, activez « Lutrin » dans la liste, puis revenez à Lutrin.",
           [{ label: 'Plus tard', value: 'no', subtle: true }, { label: 'Autoriser', value: 'yes', primary: true }]);
         if (r === 'yes') perm = await handle.requestPermission();
       } else if (perm !== 'granted') perm = await handle.requestPermission({ mode: 'readwrite' });
