@@ -4,7 +4,7 @@
 import * as pdfjsLib from './lib/pdf.min.mjs';
 import { getStroke } from './lib/perfect-freehand.mjs';
 
-const APP_VERSION = '53';
+const APP_VERSION = '54';
 
 // Dans l'application Android native, l'objet « LutrinNative » est fourni par l'application
 // (voir android-native/) ; dans Chrome il n'existe pas et tout fonctionne comme avant.
@@ -1517,12 +1517,25 @@ function freehandOutline(s, last = true) {
   const pts = [];
   // La pression transmise par les stylets est souvent dans une plage étroite : on l'amplifie
   const boost = (q) => Math.min(1, Math.max(0.1, (q - 0.08) / 0.75));
-  for (let i = 0; i < s.p.length; i += 2) pts.push([s.p[i], s.p[i + 1], s.sp ? 0.5 : boost(s.q[i / 2] ?? 0.5)]);
+  let len = 0;
+  for (let i = 0; i < s.p.length; i += 2) {
+    pts.push([s.p[i], s.p[i + 1], s.sp ? 0.5 : boost(s.q[i / 2] ?? 0.5)]);
+    if (i) len += Math.hypot(s.p[i] - s.p[i - 2], s.p[i + 1] - s.p[i - 1]);
+  }
+  // Point ou tout petit trait : un vrai point rond (les pointes affinées d'un trait manuscrit le feraient disparaître)
+  if (len < s.w * 0.6) {
+    const x = s.p[0], y = s.p[1], r = s.w * 0.75, out = [];
+    for (let k = 0; k < 20; k++) out.push([x + r * Math.cos(k * Math.PI / 10), y + r * Math.sin(k * Math.PI / 10)]);
+    return out;
+  }
+  const short = len < s.w * 10;            // petit trait : pointes proportionnées à sa longueur, pression ignorée
+  const k = len < s.w * 3 ? 0 : short ? Math.max(0.15, len / (s.w * 10)) : 1;     // (très court : extrémités rondes sans pointe)
+  if (short) for (const p of pts) p[2] = 0.5;
   return getStroke(pts, {
-    size: s.w * 1.08, thinning: 0.7, smoothing: 0.5, streamline: 0.3,
+    size: s.w * (short ? 1.3 : 1.08), thinning: short ? 0 : 0.7, smoothing: 0.5, streamline: 0.3,
     simulatePressure: !!s.sp, last,
-    start: { taper: s.w * 3, cap: true },      // trait légèrement affiné en début et en fin
-    end: { taper: s.w * 4.5, cap: true },
+    start: { taper: s.w * 3 * k, cap: true },      // trait légèrement affiné en début et en fin
+    end: { taper: s.w * 4.5 * k, cap: true },
   });
 }
 function outlineD(pts) {
